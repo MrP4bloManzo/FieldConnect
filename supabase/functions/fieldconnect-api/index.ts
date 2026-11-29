@@ -33,7 +33,7 @@ Deno.serve(async(request:Request)=>{
   const headers={
     'Access-Control-Allow-Origin':origin&&allowedOrigins.has(origin)?origin:'https://mrp4blomanzo.github.io',
     'Access-Control-Allow-Headers':'authorization,content-type',
-    'Access-Control-Allow-Methods':'GET,POST,PUT,PATCH,OPTIONS',
+    'Access-Control-Allow-Methods':'GET,POST,PUT,PATCH,DELETE,OPTIONS',
     'Vary':'Origin','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
   };
   if(origin&&!allowedOrigins.has(origin))return Response.json({error:'Origen no permitido.'},{status:403,headers});

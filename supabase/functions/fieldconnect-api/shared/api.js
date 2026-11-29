@@ -86,8 +86,54 @@ app.get("/api/users", authenticate, roles(ADMIN,DIRECTOR), asyncRoute(async (_re
   res.json({ users: result.rows });
 }));
 
-app.post("/api/users", authenticate, roles(ADMIN,DIRECTOR), asyncRoute(async (req, res) => {
+app.get('/api/personnel', authenticate, roles(DIRECTOR), asyncRoute(async (_req,res)=>{
+  const users=await pool.query("SELECT id,name,email,role,active FROM users WHERE role IN ('admin','director') ORDER BY name");
+  res.json({users:users.rows});
+}));
+
+function validatePerson(b,account=false) {
+  if(!required(b.name)||b.name.trim().length>200)throw inputError('Escribe un nombre de hasta 200 caracteres.');
+  if(typeof b.email!=='string'||b.email.length>254||(account||b.email.trim())&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(b.email.trim()))throw inputError('Escribe un correo válido.');
+  if(b.active!==undefined&&typeof b.active!=='boolean')throw inputError('El estado debe ser activo o inactivo.');
+  if(account){
+    if(![ADMIN,DIRECTOR].includes(b.role))throw inputError('Selecciona un rol válido.');
+    if(b.password!==undefined&&(typeof b.password!=='string'||b.password.length<12||b.password.length>72||new TextEncoder().encode(b.password).length>72))throw inputError('La contraseña debe tener entre 12 y 72 caracteres y hasta 72 bytes.');
+  }else if(typeof b.phone!=='string'||b.phone.length>40)throw inputError('Escribe un teléfono de hasta 40 caracteres.');
+}
+
+async function updateAccount(req,res,deleting=false){
+  const b=req.body||{};
+  if(!/^[1-9]\d*$/.test(req.params.id))return res.status(400).json({error:'Identificador inválido.'});
+  if(!deleting)validatePerson(b,true);
+  const hash=!deleting&&b.password?await bcrypt.hash(b.password,12):null;
+  const c=await pool.connect();
+  try{
+    await c.query('BEGIN');
+    await c.query('LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE');
+    const actor=(await c.query("SELECT id FROM users WHERE id=$1 AND active AND role='director' AND session_version=$2",[req.user.id,req.user.session_version])).rows[0];
+    if(!actor){await c.query('ROLLBACK');return res.status(403).json({error:'Tu cuenta ya no tiene permisos para gestionar accesos.'});}
+    const old=(await c.query("SELECT id,role,active FROM users WHERE id=$1 AND role IN ('admin','director')",[req.params.id])).rows[0];
+    if(!old){await c.query('ROLLBACK');return res.status(404).json({error:'Cuenta no encontrada.'});}
+    if(String(old.id)===String(req.user.id)&&(deleting||b.role!==DIRECTOR||b.active===false||hash)){
+      await c.query('ROLLBACK');return res.status(409).json({error:'No puedes eliminar ni quitarte tu propio acceso directivo. Para cambiar tu contraseña usa el botón Contraseña.'});
+    }
+    const active=deleting?false:(b.active??old.active);
+    if(old.role===DIRECTOR&&old.active&&(deleting||b.role!==DIRECTOR||!active)){
+      const n=(await c.query("SELECT COUNT(*)::int AS n FROM users WHERE active AND role='director'")).rows[0].n;
+      if(n<=1){await c.query('ROLLBACK');return res.status(409).json({error:'Debe quedar al menos un directivo activo.'});}
+    }
+    const r=deleting
+      ?await c.query('UPDATE users SET active=FALSE,session_version=session_version+1 WHERE id=$1 RETURNING id,name,email,role,active',[old.id])
+      :await c.query('UPDATE users SET name=$1,email=LOWER($2),role=$3,active=$4,password_hash=COALESCE($5,password_hash),session_version=session_version+1 WHERE id=$6 RETURNING id,name,email,role,active',[b.name.trim(),b.email.trim(),b.role,active,hash,old.id]);
+    await c.query('COMMIT');res.json({user:r.rows[0],message:deleting?'Cuenta dada de baja. Se conserva su historial.':'Cuenta actualizada. Sus sesiones anteriores se cerraron.'});
+  }catch(err){await c.query('ROLLBACK');throw err;}finally{c.release();}
+}
+app.patch('/api/users/:id',authenticate,roles(DIRECTOR),asyncRoute((req,res)=>updateAccount(req,res)));
+app.delete('/api/users/:id',authenticate,roles(DIRECTOR),asyncRoute((req,res)=>updateAccount(req,res,true)));
+
+app.post("/api/users", authenticate, roles(DIRECTOR), asyncRoute(async (req, res) => {
   const b = req.body || {};
+  validatePerson(b,true);
   if (!required(b.name) || !required(b.email) || !required(b.password) || b.password.length < 12 ||
       ![ADMIN, DIRECTOR].includes(b.role)) {
     return res.status(400).json({ error: "Nombre, correo, contraseña de al menos 12 caracteres y rol válido son obligatorios." });
@@ -137,6 +183,7 @@ app.post('/api/companies',authenticate,roles(ADMIN,DIRECTOR),asyncRoute(async(re
 }));
 app.post('/api/employees',authenticate,roles(ADMIN,DIRECTOR),asyncRoute(async(req,res)=>{
   const b=req.body||{};
+  validatePerson({...b,email:b.email??'',phone:b.phone??''});
   if(!required(b.name)||!['logistics','idc'].includes(b.kind))return res.status(400).json({error:'Nombre y tipo de personal válidos son obligatorios.'});
   const c=await pool.connect();
   try{
@@ -148,15 +195,27 @@ app.post('/api/employees',authenticate,roles(ADMIN,DIRECTOR),asyncRoute(async(re
 }));
 app.patch('/api/employees/:id',authenticate,roles(ADMIN,DIRECTOR),asyncRoute(async(req,res)=>{
   const b=req.body||{};
-  if((b.active===undefined&&b.coverage_states===undefined)||(b.active!==undefined&&typeof b.active!=='boolean'))return res.status(400).json({error:'Indica un estado o cobertura válidos.'});
+  if(!/^[1-9]\d*$/.test(req.params.id))return res.status(400).json({error:'Identificador inválido.'});
+  const editing=['name','email','phone','kind'].some(k=>b[k]!==undefined);
+  if(editing&&req.user.role!==DIRECTOR)return res.status(403).json({error:'Solo el directivo puede editar los datos del personal.'});
+  if(editing)validatePerson(b);
+  if((!editing&&b.active===undefined&&b.coverage_states===undefined)||(b.active!==undefined&&typeof b.active!=='boolean'))return res.status(400).json({error:'Indica datos, estado o cobertura válidos.'});
   const c=await pool.connect();
   try{
     await c.query('BEGIN');const r=await c.query('SELECT id,kind FROM employees WHERE id=$1 FOR UPDATE',[req.params.id]);
     if(!r.rows[0]){await c.query('ROLLBACK');return res.status(404).json({error:'Persona no encontrada.'});}
+    if(b.kind!==undefined&&b.kind!==r.rows[0].kind)throw inputError('El tipo de personal no se puede cambiar. Crea un registro nuevo para conservar sus asignaciones.');
+    if(editing)await c.query('UPDATE employees SET name=$1,email=$2,phone=$3 WHERE id=$4',[b.name.trim(),b.email.trim(),b.phone.trim(),req.params.id]);
     if(b.coverage_states!==undefined)await saveCoverage(c,req.params.id,r.rows[0].kind,b.coverage_states);
     if(b.active!==undefined)await c.query('UPDATE employees SET active=$1 WHERE id=$2',[b.active,req.params.id]);
     await c.query('COMMIT');res.json({message:'Directorio actualizado.'});
   }catch(err){await c.query('ROLLBACK');throw err;}finally{c.release();}
+}));
+app.delete('/api/employees/:id',authenticate,roles(DIRECTOR),asyncRoute(async(req,res)=>{
+  if(!/^[1-9]\d*$/.test(req.params.id))return res.status(400).json({error:'Identificador inválido.'});
+  const r=await pool.query('UPDATE employees SET active=FALSE WHERE id=$1 RETURNING id',[req.params.id]);
+  if(!r.rowCount)return res.status(404).json({error:'Persona no encontrada.'});
+  res.json({message:'Persona dada de baja. Se conservan sus tickets y puede reactivarse.'});
 }));
 app.get('/api/analytics',authenticate,asyncRoute(async(req,res)=>{
   let period;

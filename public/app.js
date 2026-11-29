@@ -117,6 +117,8 @@ function renderDashboard() {
     '</select><button class="secondary" id="refresh">Actualizar</button></div><div class="ticket-list">' +
     (list.length ? list.map(card).join("") : '<div class="empty"><strong>No hay tickets para mostrar</strong><p>Cambia los filtros o actualiza la lista.</p></div>') +
     '</div></section></div></main><footer class="site-footer">FieldConnect Group · Conectando tecnología en todas partes</footer></div>';
+  if(u.role==='director')document.querySelector('.workspace-tabs').insertAdjacentHTML('beforeend','<button data-act="personnel" aria-pressed="'+(state.view==='personnel')+'">Empleados y accesos</button>');
+  if(state.view==='personnel')showPersonnel();
   if(state.view==='analytics')showAnalytics();
 }
 async function refresh() {
@@ -365,7 +367,7 @@ document.addEventListener("click", async (e) => {
   if (button.id === "refresh") return refresh();
   const act = button.dataset.act;
   const id = button.dataset.id;
-  if(act==='services'||act==='analytics'){state.view=act;state.analyticsRequest++;renderDashboard();return;}
+  if(act==='services'||act==='analytics'||(act==='personnel'&&state.user?.role==='director')){state.view=act;state.analyticsRequest++;renderDashboard();return;}
   if(act==='analytics-csv')return exportAnalyticsCsv();
   if(act==='edit-coverage')return editCoverage(id);
   if (act === "catalogs") return showCatalogs();
@@ -423,3 +425,73 @@ document.addEventListener("change", async (e) => {
 });
 
 boot();
+
+// Executive personnel management: accounts and operational directory share one view.
+let personnelRows=[], personnelQuery='', personnelKind='', personnelStatus='';
+async function showPersonnel(){
+  if(state.user?.role!=='director')return;
+  const main=document.getElementById('workspace-main');
+  main.innerHTML='<p role="status">Cargando empleados y accesos…</p>';
+  try{
+    const [accounts,catalogs]=await Promise.all([api('/api/personnel'),api('/api/catalogs')]);
+    if(state.view!=='personnel'||state.user?.role!=='director')return;
+    state.catalogs=catalogs;
+    personnelRows=[...accounts.users.map(x=>({...x,source:'users',type:x.role})),...catalogs.employees.map(x=>({...x,source:'employees',type:x.kind}))];
+    main.innerHTML='<div class="heading-row"><div><div class="eyebrow">Control directivo</div><h1>Empleados y accesos</h1><p>Administra cuentas, ingenieros de apoyo y personal IDC.</p></div><button class="primary" data-act="person-new">＋ Agregar persona</button></div><p class="coverage-hint">Las cuentas de administrador y directivo tienen acceso a la plataforma. Los ingenieros e IDC forman parte del directorio operativo. Eliminar realiza una baja y conserva los tickets.</p><div class="toolbar"><label>Buscar<input type="search" id="person-search" placeholder="Nombre, correo o teléfono" value="'+esc(personnelQuery)+'"></label><label>Perfil<select id="person-kind"><option value="">Todos los perfiles</option>'+Object.entries({...ROLE,logistics:'Ingeniero de apoyo',idc:'IDC'}).map(([k,v])=>'<option value="'+k+'"'+(personnelKind===k?' selected':'')+'>'+v+'</option>').join('')+'</select></label><label>Estado<select id="person-status"><option value="">Todos</option><option value="active"'+(personnelStatus==='active'?' selected':'')+'>Activos</option><option value="inactive"'+(personnelStatus==='inactive'?' selected':'')+'>Dados de baja</option></select></label><button class="secondary" data-act="person-refresh">Actualizar</button></div><p id="person-count" role="status"></p><div id="person-list"></div>';
+    renderPersonnelRows();
+  }catch(err){if(state.view==='personnel'&&state.user){main.innerHTML='<p class="error" role="alert">'+esc(err.message)+'</p><button class="secondary" data-act="person-refresh">Reintentar</button>';}}
+}
+function renderPersonnelRows(){
+  const rows=personnelRows.filter(x=>(!personnelKind||x.type===personnelKind)&&(!personnelStatus||x.active===(personnelStatus==='active'))&&[x.name,x.email,x.phone].join(' ').toLocaleLowerCase('es').includes(personnelQuery.toLocaleLowerCase('es')));
+  document.getElementById('person-count').textContent=rows.length+' de '+personnelRows.length+' personas';
+  document.getElementById('person-list').innerHTML=rows.length?rows.map(x=>'<article class="catalog-row"><div><strong>'+esc(x.name)+'</strong> <span class="pill '+(x.active?'green':'')+'">'+(x.active?'Activo':'Baja')+'</span><p>'+esc(ROLE[x.type]||{logistics:'Ingeniero de apoyo',idc:'IDC'}[x.type])+' · '+esc(x.email||'Sin correo')+'</p>'+(x.phone?'<p>'+esc(x.phone)+'</p>':'')+(x.type==='idc'?'<p class="coverage-note">'+esc(coverageText(x.coverage_states))+'</p>':'')+'</div><div class="row-actions"><button class="secondary" data-act="person-edit" data-source="'+x.source+'" data-id="'+esc(x.id)+'">Editar</button>'+(x.active&&!(x.source==='users'&&String(x.id)===String(state.user.id))?'<button class="quiet" data-act="person-delete" data-source="'+x.source+'" data-id="'+esc(x.id)+'">Eliminar / dar de baja</button>':'')+'</div></article>').join(''):'<div class="empty">No hay personas con esos filtros.</div>';
+}
+function personModal(source,id){
+  const x=id?personnelRows.find(x=>x.source===source&&String(x.id)===String(id)):null;
+  if(id&&!x)return;
+  const type=x?.type||'admin';
+  showModal(x?'Editar a '+x.name:'Agregar persona','<form id="person-form" data-source="'+(x?.source||'')+'" data-id="'+esc(x?.id||'')+'"><div class="form-grid"><label>Nombre *<input name="name" required maxlength="200" value="'+esc(x?.name||'')+'"></label><label>Perfil *<select name="type" id="person-type"'+(x?.source==='employees'?' disabled':'')+'>'+Object.entries({...ROLE,logistics:'Ingeniero de apoyo',idc:'IDC'}).filter(([k])=>!x||(x.source==='users'?!!ROLE[k]:k===x.type)).map(([k,v])=>'<option value="'+k+'"'+(k===type?' selected':'')+'>'+v+'</option>').join('')+'</select></label><label>Correo<input name="email" type="email" maxlength="254" value="'+esc(x?.email||'')+'"></label><label id="person-phone">Teléfono<input name="phone" maxlength="40" value="'+esc(x?.phone||'')+'"></label><label id="person-password">'+(x?'Nueva contraseña (opcional)':'Contraseña *')+'<input name="password" type="password" minlength="12" maxlength="72" autocomplete="new-password"><small>12 caracteres como mínimo. '+(x?'Al cambiar datos se cierran las sesiones anteriores.':'')+'</small></label>'+(x?'<label>Estado<select name="active"><option value="true"'+(x.active?' selected':'')+'>Activo</option><option value="false"'+(!x.active?' selected':'')+'>Baja</option></select></label>':'')+'<fieldset id="person-coverage" class="span-2 coverage-fieldset"><legend>Estados de cobertura IDC</legend>'+stateCheckboxes(state.catalogs.states,x?.coverage_states||[])+'</fieldset></div><p class="error" id="person-error" role="alert"></p><div class="form-actions"><button type="button" class="quiet" data-act="close-modal">Cancelar</button><button class="primary" type="submit">Guardar persona</button></div></form>');
+  updatePersonFields();
+}
+function updatePersonFields(){
+  const form=document.getElementById('person-form'),type=form.elements.type.value,account=!!ROLE[type];
+  document.getElementById('person-phone').hidden=account;
+  document.getElementById('person-password').hidden=!account;
+  document.getElementById('person-coverage').hidden=type!=='idc';
+  form.elements.email.required=account;
+  form.elements.password.disabled=!account;
+  form.elements.password.required=account&&!form.dataset.id;
+}
+document.addEventListener('input',e=>{if(e.target.id==='person-search'){personnelQuery=e.target.value;renderPersonnelRows();}});
+document.addEventListener('change',e=>{
+  if(e.target.id==='person-type')updatePersonFields();
+  if(e.target.id==='person-kind'){personnelKind=e.target.value;renderPersonnelRows();}
+  if(e.target.id==='person-status'){personnelStatus=e.target.value;renderPersonnelRows();}
+});
+document.addEventListener('click',async e=>{
+  const b=e.target.closest('button[data-act^="person-"]');if(!b||state.user?.role!=='director')return;
+  if(b.dataset.act==='person-new')return personModal();
+  if(b.dataset.act==='person-refresh')return showPersonnel();
+  if(b.dataset.act==='person-edit')return personModal(b.dataset.source,b.dataset.id);
+  if(b.dataset.act==='person-delete'){
+    const x=personnelRows.find(x=>x.source===b.dataset.source&&String(x.id)===b.dataset.id);
+    if(!x||!window.confirm('¿Dar de baja a '+x.name+'? Se conserva su historial y podrás reactivarlo desde Editar.'))return;
+    b.disabled=true;
+    try{const r=await api('/api/'+x.source+'/'+encodeURIComponent(x.id),{method:'DELETE'});await showPersonnel();toast(r.message);}catch(err){toast(err.message,true);b.disabled=false;}
+  }
+});
+document.addEventListener('submit',async e=>{
+  const form=e.target;if(form.id!=='person-form')return;e.preventDefault();
+  const data=formObject(form),type=form.elements.type.value,source=ROLE[type]?'users':'employees',id=form.dataset.id;
+  const body={name:data.name,email:data.email, ...(id?{active:data.active==='true'}:{})};
+  if(source==='users'){body.role=type;if(data.password)body.password=data.password;}
+  else{body.kind=type;body.phone=data.phone||'';body.coverage_states=type==='idc'?new FormData(form).getAll('coverage_states'):[];}
+  const submit=form.querySelector('[type="submit"]');submit.disabled=true;
+  try{
+    await api('/api/'+source+(id?'/'+encodeURIComponent(id):''),{method:id?'PATCH':'POST',body:JSON.stringify(body)});
+    document.getElementById('modal-backdrop')?.remove();
+    if(source==='users'&&String(id)===String(state.user.id)){logout(false);toast('Cuenta actualizada. Inicia sesión nuevamente.');return;}
+    await showPersonnel();toast('Persona guardada.');
+  }catch(err){const error=document.getElementById('person-error');if(error)error.textContent=err.message;}
+  finally{submit.disabled=false;}
+});

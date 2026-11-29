@@ -3,7 +3,7 @@ function createFetchRouter() {
   const routes = [];
   let errorHandler;
   const app = { use(handler) { errorHandler = handler; } };
-  for (const method of ['get','post','put','patch']) {
+  for (const method of ['get','post','put','patch','delete']) {
     app[method] = (path,...handlers) => {
       const keys=[];
       const pattern=path.replace(/:([a-z_]+)/gi,(_,key)=>{ keys.push(key); return '([^/]+)'; });
