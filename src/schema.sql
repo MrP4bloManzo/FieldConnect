@@ -80,3 +80,24 @@ CREATE INDEX IF NOT EXISTS idx_tickets_logistics_status ON tickets(logistics_sta
 CREATE INDEX IF NOT EXISTS idx_tickets_idc_owner ON tickets(idc_owner);
 CREATE INDEX IF NOT EXISTS idx_events_ticket ON ticket_events(ticket_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_ticket ON ticket_notes(ticket_id, created_at DESC);
+
+-- Personnel snapshots use an explicit allowlist in the API; never store credentials.
+CREATE TABLE IF NOT EXISTS personnel_events (
+  id BIGSERIAL PRIMARY KEY,
+  actor_id BIGINT REFERENCES users(id),
+  actor_name TEXT NOT NULL,
+  actor_role TEXT NOT NULL,
+  target_type TEXT NOT NULL CHECK (target_type IN ('users','employees')),
+  target_id BIGINT NOT NULL,
+  action TEXT NOT NULL CHECK (action IN ('created','updated','deactivated','reactivated','password_changed')),
+  before_data JSONB,
+  after_data JSONB,
+  credential_changed BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS personnel_events_target ON personnel_events(target_type,target_id,id DESC);
+ALTER TABLE personnel_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ticket_evidence ADD COLUMN IF NOT EXISTS storage_path TEXT;
+ALTER TABLE ticket_evidence ADD COLUMN IF NOT EXISTS mime_type TEXT;
+ALTER TABLE ticket_evidence ADD COLUMN IF NOT EXISTS file_size INTEGER;
+ALTER TABLE ticket_evidence ADD COLUMN IF NOT EXISTS original_name TEXT;

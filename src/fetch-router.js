@@ -17,7 +17,7 @@ function createFetchRouter() {
     let body={};
     if(!['GET','HEAD'].includes(request.method)) {
       const raw=await request.text();
-      if(new TextEncoder().encode(raw).length>1048576)return Response.json({error:'El contenido excede el tamaño permitido.'},{status:413});
+      if(new TextEncoder().encode(raw).length>8*1048576)return Response.json({error:'El contenido excede el tamaño permitido.'},{status:413});
       try { body=raw?JSON.parse(raw):{}; } catch { return Response.json({error:'JSON inválido.'},{status:400}); }
       if(!body||typeof body!=='object'||Array.isArray(body))return Response.json({error:'El cuerpo debe ser un objeto.'},{status:400});
     }

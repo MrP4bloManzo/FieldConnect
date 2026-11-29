@@ -1,6 +1,9 @@
-function registerApi(app, { pool, jwt, bcrypt, analytics, jwtSecret, randomUUID, jsonParam=JSON.stringify }) {
+function registerApi(app, { pool, jwt, bcrypt, analytics, jwtSecret, randomUUID, storage, jsonParam=JSON.stringify }) {
 const ADMIN = "admin";
 const DIRECTOR = "director";
+const PERMISSIONS={personnel_accounts:[DIRECTOR],personnel_edit:[DIRECTOR],personnel_state:[DIRECTOR],personnel_create:[ADMIN,DIRECTOR],personnel_coverage:[ADMIN,DIRECTOR],personnel_audit:[DIRECTOR],evidence_write:[ADMIN,DIRECTOR]};
+const permissionsFor=role=>Object.keys(PERMISSIONS).filter(key=>PERMISSIONS[key].includes(role));
+const permit=key=>(req,res,next)=>PERMISSIONS[key].includes(req.user.role)?next():res.status(403).json({error:'No tienes permisos para esta operación.'});
 const asyncRoute = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const required = (v) => typeof v === "string" && v.trim().length > 0;
 const roles = (...allowed) => (req, res, next) => allowed.includes(req.user.role)
@@ -27,6 +30,19 @@ function event(client, ticketId, actorId, eventType, details) {
     "INSERT INTO ticket_events(ticket_id,actor_id,event_type,details) VALUES($1,$2,$3,$4)",
     [ticketId, actorId, eventType, jsonParam(details || {})]
   );
+}
+const accountFields='id,name,email,role,active';
+const employeeFields="e.id,e.name,e.kind,e.email,e.phone,e.active,ARRAY(SELECT state_name FROM employee_coverage WHERE employee_id=e.id ORDER BY state_name) AS coverage_states";
+async function personnelSnapshot(c,type,id){
+  return (await c.query(type==='users'?'SELECT '+accountFields+' FROM users WHERE id=$1':'SELECT '+employeeFields+' FROM employees e WHERE e.id=$1',[id])).rows[0]||null;
+}
+async function personnelEvent(c,actor,type,id,before,after,credentialChanged=false,action){
+  // Whitelist at the boundary even if a caller accidentally passes a complete row.
+  const clean=value=>value==null?null:Object.fromEntries((type==='users'?['id','name','email','role','active']:['id','name','kind','email','phone','active','coverage_states']).filter(k=>value[k]!==undefined).map(k=>[k,value[k]]));
+  before=clean(before);after=clean(after);
+  if(!action)action=!before?'created':before.active!==after.active?(after.active?'reactivated':'deactivated'):'updated';
+  if(JSON.stringify(before)===JSON.stringify(after)&&!credentialChanged)return;
+  await c.query('INSERT INTO personnel_events(actor_id,actor_name,actor_role,target_type,target_id,action,before_data,after_data,credential_changed) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',[actor.id,actor.name,actor.role,type,id,action,jsonParam(before),jsonParam(after),credentialChanged]);
 }
 const ticketSelect = "SELECT t.*, creator.name AS creator_name, logistics.name AS logistics_owner_name, idc.name AS idc_owner_name, " +
   "ARRAY(SELECT state_name FROM employee_coverage WHERE employee_id=t.idc_owner ORDER BY state_name) AS idc_coverage_states " +
@@ -58,7 +74,7 @@ app.post("/api/auth/login", asyncRoute(async (req, res) => {
     { expiresIn: "8h" }
   );
   await pool.query("DELETE FROM login_attempts WHERE bucket=$1",[bucket]);
-  res.json({ token, user: { id: user.id, name: user.name, email: user.email, role: user.role } });
+  res.json({ token, user: { id: user.id, name: user.name, email: user.email, role: user.role, permissions:permissionsFor(user.role) } });
 }));
 
 app.post("/api/auth/password", authenticate, asyncRoute(async(req,res)=>{
@@ -67,8 +83,15 @@ app.post("/api/auth/password", authenticate, asyncRoute(async(req,res)=>{
   const r=await pool.query("SELECT password_hash FROM users WHERE id=$1",[req.user.id]);
   if(!await bcrypt.compare(b.current_password,r.rows[0].password_hash))return res.status(400).json({error:"La contraseña actual no es correcta."});
   const hash=await bcrypt.hash(b.new_password,12);
-  const changed=await pool.query("UPDATE users SET password_hash=$1,session_version=session_version+1 WHERE id=$2 AND password_hash=$3 RETURNING id",[hash,req.user.id,r.rows[0].password_hash]);
-  if(!changed.rowCount)return res.status(409).json({error:"La contraseña cambió. Inicia sesión nuevamente."});
+  const c=await pool.connect();
+  try{
+    await c.query('BEGIN');
+    const changed=await c.query("UPDATE users SET password_hash=$1,session_version=session_version+1 WHERE id=$2 AND password_hash=$3 RETURNING id",[hash,req.user.id,r.rows[0].password_hash]);
+    if(!changed.rowCount){await c.query('ROLLBACK');return res.status(409).json({error:"La contraseña cambió. Inicia sesión nuevamente."});}
+    const snapshot=await personnelSnapshot(c,'users',req.user.id);
+    await personnelEvent(c,req.user,'users',req.user.id,snapshot,snapshot,true,'password_changed');
+    await c.query('COMMIT');
+  }catch(err){await c.query('ROLLBACK');throw err;}finally{c.release();}
   res.json({message:"Contraseña actualizada. Inicia sesión nuevamente."});
 }));
 
@@ -78,7 +101,7 @@ app.get("/api/auth/me", authenticate, asyncRoute(async (req, res) => {
     [req.user.id]
   );
   if (!result.rows[0] || !result.rows[0].active) return res.status(401).json({ error: "Usuario inactivo." });
-  res.json({ user: result.rows[0] });
+  res.json({ user: {...result.rows[0],permissions:permissionsFor(result.rows[0].role)} });
 }));
 
 app.get("/api/users", authenticate, roles(ADMIN,DIRECTOR), asyncRoute(async (_req, res) => {
@@ -89,6 +112,15 @@ app.get("/api/users", authenticate, roles(ADMIN,DIRECTOR), asyncRoute(async (_re
 app.get('/api/personnel', authenticate, roles(DIRECTOR), asyncRoute(async (_req,res)=>{
   const users=await pool.query("SELECT id,name,email,role,active FROM users WHERE role IN ('admin','director') ORDER BY name");
   res.json({users:users.rows});
+}));
+app.get('/api/personnel/events',authenticate,permit('personnel_audit'),asyncRoute(async(req,res)=>{
+  const params=[],where=[];
+  if(req.query.type){if(!['users','employees'].includes(req.query.type))throw inputError('Tipo de personal inválido.');params.push(req.query.type);where.push('target_type=$'+params.length);}
+  for(const [key,column] of [['target_id','target_id'],['before','id']])if(req.query[key]){
+    if(!/^[1-9]\d*$/.test(req.query[key]))throw inputError('Identificador inválido.');params.push(req.query[key]);where.push(column+(key==='before'?'<':'=')+'$'+params.length);
+  }
+  const r=await pool.query('SELECT * FROM personnel_events'+(where.length?' WHERE '+where.join(' AND '):'')+' ORDER BY id DESC LIMIT 51',params);
+  const events=r.rows.slice(0,50);res.json({events,next_before:r.rows.length>50?events[49].id:null});
 }));
 
 function validatePerson(b,account=false) {
@@ -112,7 +144,7 @@ async function updateAccount(req,res,deleting=false){
     await c.query('LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE');
     const actor=(await c.query("SELECT id FROM users WHERE id=$1 AND active AND role='director' AND session_version=$2",[req.user.id,req.user.session_version])).rows[0];
     if(!actor){await c.query('ROLLBACK');return res.status(403).json({error:'Tu cuenta ya no tiene permisos para gestionar accesos.'});}
-    const old=(await c.query("SELECT id,role,active FROM users WHERE id=$1 AND role IN ('admin','director')",[req.params.id])).rows[0];
+    const old=(await c.query("SELECT id,name,email,role,active FROM users WHERE id=$1 AND role IN ('admin','director')",[req.params.id])).rows[0];
     if(!old){await c.query('ROLLBACK');return res.status(404).json({error:'Cuenta no encontrada.'});}
     if(String(old.id)===String(req.user.id)&&(deleting||b.role!==DIRECTOR||b.active===false||hash)){
       await c.query('ROLLBACK');return res.status(409).json({error:'No puedes eliminar ni quitarte tu propio acceso directivo. Para cambiar tu contraseña usa el botón Contraseña.'});
@@ -125,13 +157,14 @@ async function updateAccount(req,res,deleting=false){
     const r=deleting
       ?await c.query('UPDATE users SET active=FALSE,session_version=session_version+1 WHERE id=$1 RETURNING id,name,email,role,active',[old.id])
       :await c.query('UPDATE users SET name=$1,email=LOWER($2),role=$3,active=$4,password_hash=COALESCE($5,password_hash),session_version=session_version+1 WHERE id=$6 RETURNING id,name,email,role,active',[b.name.trim(),b.email.trim(),b.role,active,hash,old.id]);
+    await personnelEvent(c,req.user,'users',old.id,old,r.rows[0],!!hash);
     await c.query('COMMIT');res.json({user:r.rows[0],message:deleting?'Cuenta dada de baja. Se conserva su historial.':'Cuenta actualizada. Sus sesiones anteriores se cerraron.'});
   }catch(err){await c.query('ROLLBACK');throw err;}finally{c.release();}
 }
-app.patch('/api/users/:id',authenticate,roles(DIRECTOR),asyncRoute((req,res)=>updateAccount(req,res)));
-app.delete('/api/users/:id',authenticate,roles(DIRECTOR),asyncRoute((req,res)=>updateAccount(req,res,true)));
+app.patch('/api/users/:id',authenticate,permit('personnel_accounts'),asyncRoute((req,res)=>updateAccount(req,res)));
+app.delete('/api/users/:id',authenticate,permit('personnel_accounts'),asyncRoute((req,res)=>updateAccount(req,res,true)));
 
-app.post("/api/users", authenticate, roles(DIRECTOR), asyncRoute(async (req, res) => {
+app.post("/api/users", authenticate, permit('personnel_accounts'), asyncRoute(async (req, res) => {
   const b = req.body || {};
   validatePerson(b,true);
   if (!required(b.name) || !required(b.email) || !required(b.password) || b.password.length < 12 ||
@@ -139,16 +172,20 @@ app.post("/api/users", authenticate, roles(DIRECTOR), asyncRoute(async (req, res
     return res.status(400).json({ error: "Nombre, correo, contraseña de al menos 12 caracteres y rol válido son obligatorios." });
   }
   const hash = await bcrypt.hash(b.password, 12);
+  const c=await pool.connect();
   try {
-    const result = await pool.query(
+    await c.query('BEGIN');
+    const result = await c.query(
       "INSERT INTO users(name,email,password_hash,role) VALUES($1,LOWER($2),$3,$4) RETURNING id,name,email,role,active,created_at",
       [b.name.trim(), b.email.trim(), hash, b.role]
     );
-    res.status(201).json({ user: result.rows[0] });
+    await personnelEvent(c,req.user,'users',result.rows[0].id,null,result.rows[0],true);
+    await c.query('COMMIT');res.status(201).json({ user: result.rows[0] });
   } catch (err) {
+    await c.query('ROLLBACK');
     if (err.code === "23505") return res.status(409).json({ error: "Ya existe un usuario con ese correo." });
     throw err;
-  }
+  }finally{c.release();}
 }));
 
 app.get("/api/catalogs", authenticate, asyncRoute(async (_req,res) => {
@@ -181,7 +218,7 @@ app.post('/api/companies',authenticate,roles(ADMIN,DIRECTOR),asyncRoute(async(re
   try{await c.query('BEGIN');const id=await resolveCompany(c,req.body.name);const r=await c.query('SELECT id,name,active FROM companies WHERE id=$1',[id]);await c.query('COMMIT');res.status(201).json({company:r.rows[0]});}
   catch(err){await c.query('ROLLBACK');throw err;}finally{c.release();}
 }));
-app.post('/api/employees',authenticate,roles(ADMIN,DIRECTOR),asyncRoute(async(req,res)=>{
+app.post('/api/employees',authenticate,permit('personnel_create'),asyncRoute(async(req,res)=>{
   const b=req.body||{};
   validatePerson({...b,email:b.email??'',phone:b.phone??''});
   if(!required(b.name)||!['logistics','idc'].includes(b.kind))return res.status(400).json({error:'Nombre y tipo de personal válidos son obligatorios.'});
@@ -190,6 +227,7 @@ app.post('/api/employees',authenticate,roles(ADMIN,DIRECTOR),asyncRoute(async(re
     await c.query('BEGIN');
     const r=await c.query('INSERT INTO employees(name,kind,email,phone) VALUES($1,$2,$3,$4) RETURNING id,name,kind,email,phone,active',[b.name.trim(),b.kind,String(b.email||'').trim(),String(b.phone||'').trim()]);
     await saveCoverage(c,r.rows[0].id,b.kind,b.coverage_states||[]);
+    await personnelEvent(c,req.user,'employees',r.rows[0].id,null,await personnelSnapshot(c,'employees',r.rows[0].id));
     await c.query('COMMIT');res.status(201).json({employee:{...r.rows[0],coverage_states:b.coverage_states||[]}});
   }catch(err){await c.query('ROLLBACK');throw err;}finally{c.release();}
 }));
@@ -197,25 +235,34 @@ app.patch('/api/employees/:id',authenticate,roles(ADMIN,DIRECTOR),asyncRoute(asy
   const b=req.body||{};
   if(!/^[1-9]\d*$/.test(req.params.id))return res.status(400).json({error:'Identificador inválido.'});
   const editing=['name','email','phone','kind'].some(k=>b[k]!==undefined);
-  if(editing&&req.user.role!==DIRECTOR)return res.status(403).json({error:'Solo el directivo puede editar los datos del personal.'});
+  if(b.coverage_states!==undefined&&!PERMISSIONS.personnel_coverage.includes(req.user.role))return res.status(403).json({error:'No tienes permiso para editar cobertura.'});
+  if((editing&&!PERMISSIONS.personnel_edit.includes(req.user.role))||(b.active!==undefined&&!PERMISSIONS.personnel_state.includes(req.user.role)))return res.status(403).json({error:'Solo el directivo puede editar datos, dar de baja o reactivar personal.'});
   if(editing)validatePerson(b);
   if((!editing&&b.active===undefined&&b.coverage_states===undefined)||(b.active!==undefined&&typeof b.active!=='boolean'))return res.status(400).json({error:'Indica datos, estado o cobertura válidos.'});
   const c=await pool.connect();
   try{
     await c.query('BEGIN');const r=await c.query('SELECT id,kind FROM employees WHERE id=$1 FOR UPDATE',[req.params.id]);
     if(!r.rows[0]){await c.query('ROLLBACK');return res.status(404).json({error:'Persona no encontrada.'});}
+    const before=await personnelSnapshot(c,'employees',req.params.id);
     if(b.kind!==undefined&&b.kind!==r.rows[0].kind)throw inputError('El tipo de personal no se puede cambiar. Crea un registro nuevo para conservar sus asignaciones.');
     if(editing)await c.query('UPDATE employees SET name=$1,email=$2,phone=$3 WHERE id=$4',[b.name.trim(),b.email.trim(),b.phone.trim(),req.params.id]);
     if(b.coverage_states!==undefined)await saveCoverage(c,req.params.id,r.rows[0].kind,b.coverage_states);
     if(b.active!==undefined)await c.query('UPDATE employees SET active=$1 WHERE id=$2',[b.active,req.params.id]);
+    await personnelEvent(c,req.user,'employees',req.params.id,before,await personnelSnapshot(c,'employees',req.params.id));
     await c.query('COMMIT');res.json({message:'Directorio actualizado.'});
   }catch(err){await c.query('ROLLBACK');throw err;}finally{c.release();}
 }));
-app.delete('/api/employees/:id',authenticate,roles(DIRECTOR),asyncRoute(async(req,res)=>{
+app.delete('/api/employees/:id',authenticate,permit('personnel_state'),asyncRoute(async(req,res)=>{
   if(!/^[1-9]\d*$/.test(req.params.id))return res.status(400).json({error:'Identificador inválido.'});
-  const r=await pool.query('UPDATE employees SET active=FALSE WHERE id=$1 RETURNING id',[req.params.id]);
-  if(!r.rowCount)return res.status(404).json({error:'Persona no encontrada.'});
-  res.json({message:'Persona dada de baja. Se conservan sus tickets y puede reactivarse.'});
+  const c=await pool.connect();
+  try{
+    await c.query('BEGIN');const found=await c.query('SELECT id FROM employees WHERE id=$1 FOR UPDATE',[req.params.id]);
+    if(!found.rows[0]){await c.query('ROLLBACK');return res.status(404).json({error:'Persona no encontrada.'});}
+    const before=await personnelSnapshot(c,'employees',req.params.id);
+    await c.query('UPDATE employees SET active=FALSE WHERE id=$1',[req.params.id]);
+    await personnelEvent(c,req.user,'employees',req.params.id,before,{...before,active:false});
+    await c.query('COMMIT');res.json({message:'Persona dada de baja. Se conservan sus tickets y puede reactivarse.'});
+  }catch(err){await c.query('ROLLBACK');throw err;}finally{c.release();}
 }));
 app.get('/api/analytics',authenticate,asyncRoute(async(req,res)=>{
   let period;
@@ -467,8 +514,47 @@ app.post("/api/tickets/:id/evidence", authenticate, roles(ADMIN,DIRECTOR), async
   res.status(201).json({ message: "Evidencia agregada." });
 }));
 
+app.post('/api/tickets/:id/evidence/upload',authenticate,permit('evidence_write'),asyncRoute(async(req,res)=>{
+  const b=req.body||{},max=5*1024*1024;
+  if(!/^[1-9]\d*$/.test(req.params.id))throw inputError('Identificador inválido.');
+  if(!required(b.label)||b.label.length>200||!required(b.filename)||b.filename.length>200||/[\\/\x00-\x1f]/.test(b.filename))throw inputError('Indica un nombre y un archivo válidos (hasta 200 caracteres).');
+  if(typeof b.data!=='string'||!b.data.length||b.data.length>Math.ceil(max/3)*4||b.data.length%4!==0||! /^[A-Za-z0-9+/]*={0,2}$/.test(b.data))throw inputError('Archivo inválido o mayor de 5 MB.');
+  let bytes;try{bytes=Uint8Array.from(atob(b.data),c=>c.charCodeAt(0));}catch{throw inputError('El contenido del archivo es inválido.');}
+  if(bytes.length>max)throw inputError('El archivo no puede superar 5 MB.');
+  const starts=values=>values.every((v,i)=>bytes[i]===v);
+  const text=(a,n)=>String.fromCharCode(...bytes.slice(a,a+n));
+  const mime=starts([137,80,78,71,13,10,26,10])?'image/png':starts([255,216,255])?'image/jpeg':text(0,4)==='RIFF'&&text(8,4)==='WEBP'?'image/webp':text(0,5)==='%PDF-'?'application/pdf':null;
+  const extension={'image/png':'png','image/jpeg':'jpg','image/webp':'webp','application/pdf':'pdf'}[mime];
+  if(!mime||b.mime_type!==mime||!(new RegExp('\\.'+(extension==='jpg'?'jpe?g':extension)+'$','i')).test(b.filename))throw inputError('Solo se admiten fotos JPG, PNG, WebP y documentos PDF cuyo contenido corresponda al formato.');
+  if(!storage)return res.status(503).json({error:'El almacenamiento de evidencias no está configurado.'});
+  const c=await pool.connect();let path,uploaded=false;
+  try{
+    await c.query('BEGIN');
+    const t=(await c.query('SELECT id,status FROM tickets WHERE id=$1 FOR UPDATE',[req.params.id])).rows[0];
+    if(!t){await c.query('ROLLBACK');return res.status(404).json({error:'Ticket no encontrado.'});}
+    if(['completed','cancelled'].includes(t.status)){await c.query('ROLLBACK');return res.status(409).json({error:'El ticket ya está cerrado.'});}
+    path=t.id+'/'+randomUUID()+'.'+extension;
+    await storage.upload(path,bytes,mime);uploaded=true;
+    const r=await c.query("INSERT INTO ticket_evidence(ticket_id,added_by,label,url,storage_path,mime_type,file_size,original_name) VALUES($1,$2,$3,'',$4,$5,$6,$7) RETURNING id,label,mime_type,file_size,original_name,created_at",[t.id,req.user.id,b.label.trim(),path,mime,bytes.length,b.filename]);
+    await event(c,t.id,req.user.id,'evidence_uploaded',{evidence_id:r.rows[0].id,label:b.label.trim(),mime_type:mime,file_size:bytes.length});
+    await c.query('UPDATE tickets SET updated_at=NOW() WHERE id=$1',[t.id]);
+    await c.query('COMMIT');res.status(201).json({evidence:r.rows[0],message:'Archivo guardado de forma privada.'});
+  }catch(err){
+    await c.query('ROLLBACK');
+    if(uploaded)try{await storage.remove(path);}catch{console.error('No se pudo limpiar una carga de evidencia fallida.');}
+    throw err;
+  }finally{c.release();}
+}));
+app.get('/api/tickets/:id/evidence/:evidenceId/access',authenticate,asyncRoute(async(req,res)=>{
+  if(![req.params.id,req.params.evidenceId].every(id=>/^[1-9]\d*$/.test(id)))throw inputError('Identificador inválido.');
+  const e=(await pool.query('SELECT storage_path,mime_type,original_name FROM ticket_evidence WHERE id=$1 AND ticket_id=$2',[req.params.evidenceId,req.params.id])).rows[0];
+  if(!e?.storage_path)return res.status(404).json({error:'Archivo no encontrado.'});
+  if(!storage)return res.status(503).json({error:'El almacenamiento no está configurado.'});
+  res.json({url:await storage.sign(e.storage_path),mime_type:e.mime_type,filename:e.original_name,expires_in:60});
+}));
+
 app.use((err, _req, res, _next) => {
-  if(err.status===400)return res.status(400).json({error:err.message});
+  if([400,503].includes(err.status))return res.status(err.status).json({error:err.message});
   if (err.code === "23514" || err.code === "23503") return res.status(400).json({error:"Revisa la empresa, el folio y los responsables activos del catálogo."});
   console.error(err);
   if (err.code === "23505") return res.status(409).json({ error: "El registro ya existe." });

@@ -68,7 +68,19 @@ test('migration, catalogs, tracking and the two authorized logins',async t=>{
   const {pool}=require('../src/db');
   pool.query=(...args)=>db.query(...args).then(r=>({...r,rowCount:r.affectedRows ?? r.rows.length}));
   pool.connect=async()=>({query:pool.query,release(){}});
+  const networkFetch=global.fetch,objects=new Map();let storageFails=false;
+  process.env.SUPABASE_URL='https://storage.test';process.env.SUPABASE_SERVICE_ROLE_KEY='test-server-key';
+  global.fetch=async(url,options)=>{
+    assert.ok(String(url).startsWith('https://storage.test/storage/v1/'));
+    if(storageFails)return new Response('{}',{status:503});
+    if(String(url).includes('/bucket/'))return Response.json({public:false});
+    const key=String(url).split('/object/')[1];
+    if(key.startsWith('sign/'))return Response.json({signedURL:'/object/sign/'+key.slice(5)+'?token=test'});
+    if(options.method==='DELETE'){for(const path of JSON.parse(options.body).prefixes)objects.delete('fieldconnect-evidence/'+path);return Response.json({});}
+    objects.set(key,{bytes:options.body,mime:options.headers['Content-Type']});return Response.json({});
+  };
   const app=require('../src/server');
+  global.fetch=networkFetch;
   const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
   const origin=`http://127.0.0.1:${server.address().port}`;
   const api=async(url,method='GET',body,token)=>{
@@ -99,6 +111,8 @@ test('migration, catalogs, tracking and the two authorized logins',async t=>{
       assert.equal((await api('/api/auth/me','GET',null,login.token)).status,401);
       const updated=await api('/api/auth/login','POST',{email:body.email,password});assert.equal(updated.status,200);
       assert.equal((await api(url,'DELETE',null,admin.token)).status,403);
+      assert.equal((await api(url,'PATCH',{active:false},admin.token)).status,403);
+      assert.equal((await api(url,'PATCH',{active:true},admin.token)).status,403);
       assert.equal((await api(url,'DELETE',null,director.token)).status,200);
       assert.equal((await api('/api/auth/me','GET',null,updated.token)).status,401);
       assert.equal((await api('/api/auth/login','POST',{email:body.email,password})).status,401);
@@ -114,6 +128,8 @@ test('migration, catalogs, tracking and the two authorized logins',async t=>{
       const made=await api('/api/employees','POST',body,director.token);assert.equal(made.status,201,made.error);
       const url='/api/employees/'+made.employee.id;
       assert.equal((await api(url,'PATCH',{...body,name:'Editado'},admin.token)).status,403);
+      assert.equal((await api(url,'PATCH',{active:false},admin.token)).status,403);
+      assert.equal((await api(url,'PATCH',{active:true},admin.token)).status,403);
       assert.equal((await api(url,'PATCH',{...body,name:'Editado'},director.token)).status,200);
       assert.equal((await api(url,'PATCH',{...body,kind:'idc',coverage_states:['Colima']},director.token)).status,400);
       assert.equal((await api(url,'DELETE',null,admin.token)).status,403);
@@ -127,6 +143,27 @@ test('migration, catalogs, tracking and the two authorized logins',async t=>{
     const support=catalogs.employees.find(x=>x.kind==='logistics');const field=catalogs.employees.find(x=>x.kind==='idc');
     const body={company_id:company.id,logistics_owner:support.id,idc_owner:field.id,project:'Proyecto',service_type:'Inspección',site_name:'Sitio',region:'Colima',address:'Domicilio',scope:'Pruebas',access_folio:'ENT-123',site_id:'INJECTED'};
     let ticket;
+    await t.test('personnel audit records before and after values without secrets and is director-only',async()=>{
+      assert.equal((await api('/api/personnel/events')).status,401);
+      assert.equal((await api('/api/personnel/events','GET',null,admin.token)).status,403);
+      const audit=await api('/api/personnel/events','GET',null,director.token);assert.equal(audit.status,200,audit.error);
+      assert.ok(audit.events.some(x=>x.action==='created'));assert.ok(audit.events.some(x=>x.action==='deactivated'));assert.ok(audit.events.some(x=>x.action==='reactivated'));
+      const renamed=audit.events.find(x=>x.target_type==='users'&&x.before_data?.name==='Nueva administradora'&&x.after_data?.name==='Nombre editado');
+      assert.ok(renamed);assert.equal(renamed.actor_id,director.user.id);assert.equal(renamed.actor_name,'Director');assert.ok(renamed.created_at);
+      const raw=JSON.stringify(audit.events);assert.ok(!raw.includes(password));assert.ok(!raw.includes('password_hash'));assert.ok(!raw.includes('session_version'));assert.ok(!raw.includes(hash));
+      const count=(await db.query('SELECT count(*)::int n FROM personnel_events')).rows[0].n;
+      const url='/api/employees/'+field.id;
+      const snapshot=(await api('/api/catalogs','GET',null,director.token)).employees.find(x=>x.id===field.id);
+      assert.equal((await api(url,'PATCH',{coverage_states:['Inventado']},director.token)).status,400);
+      assert.equal((await db.query('SELECT count(*)::int n FROM personnel_events')).rows[0].n,count);
+      assert.equal((await api(url,'PATCH',{coverage_states:['Colima','Jalisco']},admin.token)).status,200);
+      const coverage=(await api('/api/personnel/events?type=employees&target_id='+field.id,'GET',null,director.token)).events[0];
+      assert.deepEqual(coverage.before_data.coverage_states,snapshot.coverage_states);assert.deepEqual(coverage.after_data.coverage_states,['Colima','Jalisco']);assert.equal(coverage.actor_id,admin.user.id);
+      assert.equal((await api('/api/personnel/events?before=bad','GET',null,director.token)).status,400);
+      await db.query("INSERT INTO personnel_events(actor_id,actor_name,actor_role,target_type,target_id,action,after_data) SELECT $1,'Director','director','employees',99999,'updated','{}'::jsonb FROM generate_series(1,51)",[director.user.id]);
+      const page=await api('/api/personnel/events?type=employees&target_id=99999','GET',null,director.token);assert.equal(page.events.length,50);assert.ok(page.next_before);
+      const next=await api('/api/personnel/events?type=employees&target_id=99999&before='+page.next_before,'GET',null,director.token);assert.equal(next.events.length,1);assert.equal(next.next_before,null);assert.ok(!page.events.some(x=>x.id===next.events[0].id));
+    });
     await t.test('tracking ignores manual SITE ID and advances per company with assignments',async()=>{
       const first=await api('/api/tickets','POST',body,admin.token);assert.equal(first.status,201);ticket=first.ticket;
       assert.equal(ticket.site_id,'000042');assert.equal(ticket.client,'Empresa anterior');assert.equal(ticket.access_folio,'ENT-123');assert.equal(ticket.status,'assigned');
@@ -136,12 +173,31 @@ test('migration, catalogs, tracking and the two authorized logins',async t=>{
       const detail=await api('/api/tickets/'+ticket.id,'GET',null,director.token);assert.equal(detail.ticket.logistics_owner_name,support.name);assert.equal(detail.ticket.idc_owner_name,field.name);
       await assert.rejects(db.query("UPDATE tickets SET site_id='999999' WHERE id=$1",[ticket.id]));
     });
+    await t.test('private file evidence validates content, enforces auth and cleans storage on rollback',async()=>{
+      const url='/api/tickets/'+ticket.id+'/evidence/upload';
+      const body={label:'Reporte privado',filename:'reporte.pdf',mime_type:'application/pdf',data:Buffer.from('%PDF-1.4\n%%EOF').toString('base64')};
+      assert.equal((await api(url,'POST',body)).status,401);
+      assert.equal((await api(url,'POST',{...body,data:Buffer.from('<script>bad</script>').toString('base64')},admin.token)).status,400);
+      assert.equal((await api(url,'POST',{...body,filename:'file.png'},admin.token)).status,400);
+      assert.equal((await api(url,'POST',{...body,data:Buffer.alloc(5*1024*1024+1).toString('base64')},admin.token)).status,400);
+      storageFails=true;assert.equal((await api(url,'POST',body,admin.token)).status,503);storageFails=false;
+      const made=await api(url,'POST',body,admin.token);assert.equal(made.status,201,made.error);assert.equal(objects.size,1);
+      const access='/api/tickets/'+ticket.id+'/evidence/'+made.evidence.id+'/access';
+      assert.equal((await api(access)).status,401);
+      const signed=await api(access,'GET',null,director.token);assert.equal(signed.status,200,signed.error);assert.equal(signed.expires_in,60);assert.match(signed.url,/storage\.test\/storage\/v1\/object\/sign\//);
+      assert.equal((await api('/api/tickets/999999999/evidence/'+made.evidence.id+'/access','GET',null,director.token)).status,404);
+      assert.equal((await api('/api/tickets/bad/evidence/'+made.evidence.id+'/access','GET',null,director.token)).status,400);
+      const details=await api('/api/tickets/'+ticket.id,'GET',null,director.token);assert.ok(details.evidence.find(x=>x.id===made.evidence.id).storage_path);assert.ok(details.events.some(x=>x.event_type==='evidence_uploaded'));
+      await db.exec("CREATE FUNCTION reject_test_upload() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.label='Fallo controlado' THEN RAISE EXCEPTION 'rollback test' USING ERRCODE='23514'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_test_upload BEFORE INSERT ON ticket_evidence FOR EACH ROW EXECUTE FUNCTION reject_test_upload();");
+      assert.equal((await api(url,'POST',{...body,label:'Fallo controlado'},admin.token)).status,400);assert.equal(objects.size,1);
+      await db.exec('DROP TRIGGER reject_test_upload ON ticket_evidence; DROP FUNCTION reject_test_upload();');
+    });
     await t.test('invalid/inactive personnel and missing folio do not consume tracking numbers',async()=>{
       assert.equal((await api('/api/tickets','POST',{...body,access_folio:''},admin.token)).status,400);
       assert.equal((await api('/api/tickets','POST',{...body,logistics_owner:field.id},admin.token)).status,400);
-      await api('/api/employees/'+support.id,'PATCH',{active:false},admin.token);
+      await api('/api/employees/'+support.id,'PATCH',{active:false},director.token);
       assert.equal((await api('/api/tickets','POST',body,admin.token)).status,400);
-      await api('/api/employees/'+support.id,'PATCH',{active:true},admin.token);
+      await api('/api/employees/'+support.id,'PATCH',{active:true},director.token);
       assert.equal((await api('/api/tickets','POST',body,admin.token)).ticket.site_id,'000044');
     });
     await t.test('authorized profiles complete coordination, execution, checklist and evidence',async()=>{
@@ -153,6 +209,7 @@ test('migration, catalogs, tracking and the two authorized logins',async t=>{
       assert.equal((await api(route+'/checklist','PUT',{checklist:Array(6).fill(true)},admin.token)).status,200);
       assert.equal((await api(route+'/evidence','POST',{label:'Reporte',url:'https://example.com/report'},admin.token)).status,201);
       assert.equal((await api(route+'/status','POST',{status:'completed',result:'Conectividad validada'},director.token)).status,200);
+      assert.equal((await api(route+'/evidence/upload','POST',{label:'cerrado',filename:'x.pdf',mime_type:'application/pdf',data:Buffer.from('%PDF-1.4').toString('base64')},director.token)).status,409);
       assert.equal((await api(route+'/status','POST',{status:'in_progress'},admin.token)).status,409);
       const detail=await api(route,'GET',null,admin.token);assert.equal(detail.ticket.progress,100);assert.ok(detail.events.length>=5);
     });
@@ -205,6 +262,8 @@ test('migration, catalogs, tracking and the two authorized logins',async t=>{
     await t.test('changing a password invalidates previous sessions',async()=>{
       const changed=await api('/api/auth/password','POST',{current_password:password,new_password:'New-test-password-2026!'},director.token);
       assert.equal(changed.status,200);
+      const passwordEvent=(await db.query("SELECT before_data,after_data,credential_changed FROM personnel_events WHERE target_type='users' AND target_id=$1 AND action='password_changed' ORDER BY id DESC LIMIT 1",[director.user.id])).rows[0];
+      assert.equal(passwordEvent.credential_changed,true);assert.ok(!JSON.stringify(passwordEvent).includes('New-test-password'));
       assert.equal((await api('/api/tickets','GET',null,director.token)).status,401);
       assert.equal((await api('/api/auth/login','POST',{email:'director@example.com',password:'New-test-password-2026!'})).status,200);
       assert.equal((await api('/api/auth/login','POST',{email:'director@example.com',password})).status,401);

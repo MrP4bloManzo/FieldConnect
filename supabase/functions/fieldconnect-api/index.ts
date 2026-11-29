@@ -4,6 +4,7 @@ import { SignJWT, jwtVerify } from 'jose';
 import registerApi from './shared/api.js';
 import createFetchRouter from './shared/fetch-router.js';
 import analytics from './shared/analytics.js';
+import createEvidenceStorage from './shared/evidence-storage.js';
 
 const sql=postgres(Deno.env.get('SUPABASE_DB_URL')!,{
   max:1,prepare:false,idle_timeout:20,connect_timeout:10,
@@ -25,7 +26,9 @@ const jwt={
   },
 };
 const router=createFetchRouter();
-registerApi(router,{pool,jwt,bcrypt,analytics,jwtSecret:'runtime-managed',randomUUID:()=>crypto.randomUUID(),jsonParam:(value:unknown)=>sql.json(value)});
+const storageKey=Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || Object.values(JSON.parse(Deno.env.get('SUPABASE_SECRET_KEYS') || '{}'))[0];
+const storage=createEvidenceStorage({baseUrl:Deno.env.get('SUPABASE_URL'),apiKey:storageKey});
+registerApi(router,{pool,jwt,bcrypt,analytics,storage,jwtSecret:'runtime-managed',randomUUID:()=>crypto.randomUUID(),jsonParam:(value:unknown)=>sql.json(value)});
 const allowedOrigins=new Set(['https://mrp4blomanzo.github.io','http://localhost:3000','http://127.0.0.1:4173']);
 
 Deno.serve(async(request:Request)=>{

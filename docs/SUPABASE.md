@@ -42,6 +42,8 @@ El logo oficial `fieldconnect-logo-clean.png` conserva el PNG transparente entre
 
 ## Publicación y mantenimiento
 
+La versión con bitácora y archivos añade `personnel_events` (RLS habilitado) y las columnas `storage_path`, `mime_type`, `file_size` y `original_name` a `ticket_evidence`. El DDL idempotente está al final de `src/schema.sql`. En instalaciones existentes se aplica ese bloque antes de desplegar la nueva API; no se vuelve a cargar el seed. El almacenamiento usa REST con credenciales del servidor y crea un bucket privado de 5 MB con formatos JPG/PNG/WebP/PDF si aún no existe. No se conceden permisos anónimos a los archivos ni a la bitácora.
+
 Un cambio en `main` ejecuta las pruebas y publica `public/` en GitHub Pages. `npm run build:web` prepara ese sitio en `dist/` y sincroniza la entrada de la raíz para que la publicación desde una rama también muestre la aplicación conectada.
 
 Los controladores de API se comparten entre Express y Supabase:

@@ -10,6 +10,18 @@ Solo hay dos perfiles de acceso: **Administrador** y **Directivo**. Ambos crean 
 
 El **Directivo** dispone de la pestaña **Empleados y accesos** para consultar todo el personal, buscar por nombre, correo o teléfono y filtrar por perfil o estado. Puede crear cuentas de administrador/directivo y registros de ingeniero de apoyo/IDC, editar sus datos, actualizar cobertura IDC, dar de baja y reactivar personas. Solo el directivo puede crear o modificar cuentas de acceso. El administrador conserva las operaciones existentes del directorio operativo.
 
+La **Bitácora de personal** muestra altas, modificaciones, bajas y reactivaciones, con autor, fecha y valores anteriores/nuevos. También existe **Historial** por persona y paginación de movimientos. Solo el directivo puede consultarla. Las contraseñas, hashes y tokens nunca se guardan en los eventos; únicamente se indica si hubo un cambio de contraseña. Los eventos y las modificaciones se confirman en la misma transacción. La bitácora comienza al activar esta versión y no reconstruye cambios anteriores.
+
+| Operación de personal | Administrador | Directivo |
+| --- | --- | --- |
+| Consultar directorio, agregar ingeniero/IDC y actualizar cobertura | Sí | Sí |
+| Editar datos de personal, dar de baja o reactivar por PATCH/DELETE | No | Sí |
+| Crear/editar cuentas y consultar bitácora | No | Sí |
+
+Los permisos se calculan en el servidor y la interfaz oculta las acciones no permitidas. Un fallo temporal de red o del servidor al cargar la aplicación conserva la sesión y muestra **Reintentar**; una respuesta de autenticación 401 elimina la sesión local.
+
+Las evidencias admiten **fotos JPG, PNG, WebP y documentos PDF de hasta 5 MB** además de los enlaces existentes. Se valida tamaño, formato y firma del contenido en el servidor. Los archivos se guardan en el bucket privado `fieldconnect-evidence`, que la API crea mediante Storage si no existe; si el bucket es público la operación se rechaza. Para verlos se comprueba la cuenta activa y se obtiene un enlace de 60 segundos. Quien reciba ese enlace puede usarlo hasta su vencimiento. La vista previa permite abrir fotos y PDF, incluso después del cierre del ticket; las cargas nuevas exigen un ticket abierto. Los enlaces externos anteriores mantienen sus propios permisos de acceso.
+
 **Eliminar / dar de baja** realiza una baja lógica: impide iniciar sesión o asignar a nuevos tickets y conserva el historial. Las personas dadas de baja siguen disponibles con el filtro correspondiente y se reactivan desde **Editar → Estado**. Cambiar una cuenta invalida sus sesiones anteriores. No se permite quitarse el propio acceso directivo ni dejar el sistema sin directivos activos. El tipo de un registro operativo se conserva para mantener sus asignaciones históricas; las cuentas sí pueden cambiar entre administrador y directivo.
 
 Al crear un ticket se escribe libremente el nombre de la empresa y se seleccionan **ingeniero de base de proyecto / apoyo** e **IDC** del directorio, con sus estados de cobertura en México. También se registra el estado del servicio y el **ID de acceso / folio de entrada**. El **SITE ID** se genera al guardar como consecutivo por empresa (`000001`, `000002`, …). Cambiar mayúsculas o espacios en el nombre reutiliza la misma empresa y su consecutivo.
@@ -42,4 +54,4 @@ El workflow de GitHub publica la interfaz al actualizar `main`. La API se despli
 
 Las tablas están en el esquema privado `fieldconnect`, con RLS habilitado. La API usa credenciales del entorno de Supabase y comprueba cuenta, rol y versión de sesión en cada petición. La interfaz no contiene secretos de base de datos. Se conservan intactas las tablas anteriores de `public`.
 
-La raíz se sincroniza con `public/` al construir para que también funcione la publicación de Pages desde una rama. Las evidencias se registran por URL; no hay carga de archivos binarios, MFA ni recuperación de contraseña por correo en esta versión.
+La raíz se sincroniza con `public/` al construir para que también funcione la publicación de Pages desde una rama. Para las cargas locales de evidencias configura `SUPABASE_URL` y `SUPABASE_SERVICE_ROLE_KEY` únicamente en el servidor; Supabase Edge usa sus variables privadas. No hay MFA ni recuperación de contraseña por correo en esta versión.

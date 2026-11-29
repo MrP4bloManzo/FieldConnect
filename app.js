@@ -14,6 +14,7 @@ const STATUS = { available:"Disponible", assigned:"Asignado", in_progress:"En pr
 const LOGISTICS = { pending:"Pendiente de coordinación", in_coordination:"En coordinación", ready:"Coordinación completada" };
 const ROLE = { admin:"Administrador", director:"Directivo" };
 const canManage = () => ["admin","director"].includes(state.user?.role);
+const hasPermission = key => state.user?.permissions?.includes(key)===true;
 const PRIORITY = { low:"Baja", normal:"Normal", high:"Alta", urgent:"Urgente" };
 const SATISFACTION = { satisfied:"Satisfecho", neutral:"Neutral", unsatisfied:"Insatisfecho" };
 const coverageText = x => Array.isArray(x)&&x.length ? x.join(" · ") : "Cobertura por definir";
@@ -32,19 +33,23 @@ async function api(url, options) {
   options = options || {};
   const headers = Object.assign({ "Content-Type":"application/json" }, options.headers || {});
   if (state.token) headers.Authorization = "Bearer " + state.token;
-  const response = await fetch((window.FIELDCONNECT_CONFIG?.apiBase || "") + url, Object.assign({}, options, { headers:headers }));
+  const token=state.token;
+  let response;
+  try{response=await fetch((window.FIELDCONNECT_CONFIG?.apiBase || "") + url, Object.assign({signal:AbortSignal.timeout(45000)}, options, { headers:headers }));}
+  catch{throw new Error('No se pudo conectar. Revisa tu conexión e intenta nuevamente.');}
   const data = await response.json().catch(() => ({}));
   if (response.status === 401 && url !== "/api/auth/login") {
-    logout(false);
-    throw new Error(data.error || "La sesión expiró.");
+    if(state.token===token)logout(false);
+    throw Object.assign(new Error(data.error || "La sesión expiró."),{status:401});
   }
-  if (!response.ok) throw new Error(data.error || "No se pudo completar la operación.");
+  if (!response.ok) throw Object.assign(new Error(data.error || "No se pudo completar la operación."),{status:response.status});
   return data;
 }
 function loginView(error) {
  app.innerHTML=`<main class="login-page"><section class="login-story"><div class="login-brand"><img class="official-logo" src="./assets/fieldconnect-logo-clean.png" alt="FieldConnect Group"><span>FieldConnect<br><small>GROUP</small></span></div><div class="story-copy"><div class="eyebrow">Operaciones de ingeniería de campo</div><h1>Tu operación.<br><span>En conexión.</span></h1><p>Personas, servicios y resultados en un solo centro de control.</p><div class="story-flow"><span>Coordina</span><span>Supervisa</span><span>Resuelve</span></div></div><p class="story-footer">Conectando tecnología en todas partes.</p></section><section class="login-side"><form id="login-form" class="panel login-panel"><div class="eyebrow">Bienvenido a FieldConnect</div><h2>Centro de operaciones</h2><p class="login-description">Inicia sesión con tu cuenta de Administrador o Directivo.</p><label>Correo electrónico<input type="email" name="email" autocomplete="username" required placeholder="usuario@empresa.com"></label><label>Contraseña<input type="password" name="password" autocomplete="current-password" required></label><button class="primary" type="submit">Entrar a la plataforma <span aria-hidden="true">→</span></button><p id="login-error" class="error" role="alert">${esc(error||'')}</p><p class="login-note">Acceso autorizado · FieldConnect Group</p></form></section></main>`;
 }
 function logout(showMessage) {
+  document.getElementById('modal-backdrop')?.remove();
   state.view="services";state.analyticsData=null;state.analyticsRequest++;
   state.token = "";
   state.user = null;
@@ -67,7 +72,8 @@ async function boot() {
     await loadTickets();
     renderDashboard();
   } catch (err) {
-    logout(false);
+    if(err.status===401||!state.token)return;
+    app.innerHTML='<main class="login-shell"><section class="panel"><h1>No pudimos cargar la plataforma</h1><p role="alert">'+esc(err.message)+'</p><p>Tu sesión se conserva. Puedes volver a intentar.</p><div class="toolbar"><button class="primary" data-act="retry-boot">Reintentar</button><button class="quiet" id="logout">Cerrar sesión</button></div></section></main>';
   }
 }
 function pill(value, isLogistics) {
@@ -202,6 +208,7 @@ function renderDetail(d) {
     if (t.status === "on_hold") html += '<button class="primary" data-act="resume" data-id="' + t.id + '">Reanudar ejecución</button>';
     html += '</div><form id="evidence-form" class="form-grid"><label>Nombre de evidencia<input name="label" required></label>' +
       '<label>URL de evidencia<input type="url" name="url" placeholder="https://…" required></label><div class="span-2"><button class="secondary" type="submit">Agregar evidencia por URL</button></div></form>' +
+      '<form id="evidence-upload-form" class="form-grid"><label>Nombre de evidencia<input name="label" required maxlength="200"></label><label>Foto o documento PDF<input type="file" name="file" accept="image/jpeg,image/png,image/webp,application/pdf" required><small>JPG, PNG, WebP o PDF · máximo 5 MB · almacenamiento privado</small></label><div id="upload-local-preview" class="span-2"></div><p class="error span-2" id="upload-error" role="alert"></p><div class="span-2"><button class="secondary" type="submit">Subir archivo</button><span id="upload-status" role="status"></span></div></form>'+
       '<div class="divider"></div><form id="result-form"><label>Resultado del servicio<textarea name="result" required>' + esc(t.result || "") +
       '</textarea></label>'+satisfactionFields(t.satisfaction,t.satisfaction_notes,'satisfaction_notes')+'<button class="primary" type="submit">Finalizar servicio</button><p class="tiny">El cierre exige los seis puntos del checklist, resultado escrito y al menos una evidencia. Puedes registrar la satisfacción después.</p><p class="error" id="close-error"></p></form></div>';
   }
@@ -210,7 +217,7 @@ function renderDetail(d) {
     '<label>Tipo<select name="note_type"><option value="note">Nota técnica</option><option value="incident">Incidencia</option><option value="blocker">Bloqueo</option></select></label>' +
     '<label class="span-2">Descripción<textarea name="body" maxlength="5000" required></textarea></label><div class="span-2"><button class="secondary" type="submit">Guardar registro</button></div></form></div>';
   html += '<div class="detail-section"><h3 class="section-title">Evidencias</h3><div class="timeline">' +
-    (d.evidence.length ? d.evidence.map((x) => '<div class="timeline-item"><strong>' + esc(x.label) + '</strong><p><a class="link" href="' + esc(x.url) + '" target="_blank" rel="noopener noreferrer">Abrir evidencia</a></p><p>' + esc(x.added_by_name || "Usuario") + ' · ' + esc(fmtDate(x.created_at)) + '</p></div>').join("") : '<p class="muted">Todavía no hay evidencias.</p>') +
+    (d.evidence.length ? d.evidence.map((x) => '<div class="timeline-item"><strong>' + esc(x.label) + '</strong><p>'+(x.storage_path?'<button class="secondary" data-act="preview-evidence" data-id="'+esc(t.id)+'" data-evidence-id="'+esc(x.id)+'">Vista previa</button> '+esc(x.original_name)+' · '+Math.ceil(x.file_size/1024)+' KB':'<a class="link" href="' + esc(x.url) + '" target="_blank" rel="noopener noreferrer">Abrir evidencia</a>')+'</p><div id="evidence-preview-'+esc(x.id)+'"></div><p>' + esc(x.added_by_name || "Usuario") + ' · ' + esc(fmtDate(x.created_at)) + '</p></div>').join("") : '<p class="muted">Todavía no hay evidencias.</p>') +
     '</div></div><div class="detail-section"><h3 class="section-title">Notas e incidencias</h3><div class="timeline">' +
     (d.notes.length ? d.notes.map((x) => '<div class="timeline-item"><strong>' + esc(x.author_name || "Usuario") + ' · ' + esc(x.note_type) + '</strong><p>' + esc(x.body) + '</p><p>' + esc(fmtDate(x.created_at)) + '</p></div>').join("") : '<p class="muted">Sin notas ni incidencias.</p>') +
     '</div></div><div class="detail-section"><h3 class="section-title">Historial de auditoría</h3><div class="timeline">' +
@@ -232,7 +239,7 @@ async function showCatalogs() {
  try {
   const d=await api('/api/catalogs');state.catalogs=d;
   showModal('Directorio y cobertura',
-   '<p class="muted">Los ingenieros de apoyo e IDC se asignan a los tickets sin cuenta de acceso. La empresa se escribe directamente al crear el servicio.</p><div class="catalog-heading"><h3>Personal interno</h3><span class="pill">'+d.employees.length+' personas</span></div>'+d.employees.map(x=>'<div class="catalog-row"><div><strong>'+esc(x.name)+'</strong><p>'+ (x.kind==='logistics'?'Ingeniería de apoyo':'Ingeniería de campo · IDC')+' · '+esc(x.email||'Sin correo')+'</p>'+(x.kind==='idc'?'<p class="coverage-note">Cobertura: '+esc(coverageText(x.coverage_states))+'</p>':'')+'</div><div class="row-actions">'+(x.kind==='idc'?'<button class="secondary" data-act="edit-coverage" data-id="'+esc(x.id)+'">Editar cobertura</button>':'')+'<button class="quiet" data-act="toggle-employee" data-id="'+esc(x.id)+'" data-active="'+x.active+'">'+(x.active?'Desactivar':'Activar')+'</button></div></div>').join('')+
+   '<p class="muted">Los ingenieros de apoyo e IDC se asignan a los tickets sin cuenta de acceso. La empresa se escribe directamente al crear el servicio.</p><div class="catalog-heading"><h3>Personal interno</h3><span class="pill">'+d.employees.length+' personas</span></div>'+d.employees.map(x=>'<div class="catalog-row"><div><strong>'+esc(x.name)+'</strong><p>'+ (x.kind==='logistics'?'Ingeniería de apoyo':'Ingeniería de campo · IDC')+' · '+esc(x.email||'Sin correo')+'</p>'+(x.kind==='idc'?'<p class="coverage-note">Cobertura: '+esc(coverageText(x.coverage_states))+'</p>':'')+'</div><div class="row-actions">'+(x.kind==='idc'?'<button class="secondary" data-act="edit-coverage" data-id="'+esc(x.id)+'">Editar cobertura</button>':'')+(hasPermission('personnel_state')?'<button class="quiet" data-act="toggle-employee" data-id="'+esc(x.id)+'" data-active="'+x.active+'">'+(x.active?'Desactivar':'Activar')+'</button>':'')+'</div></div>').join('')+
    '<section class="detail-section"><h3>Agregar persona</h3><form id="employee-form" class="form-grid"><label>Nombre<input name="name" required maxlength="200"></label><label>Tipo<select name="kind"><option value="logistics">Ingeniero de apoyo</option><option value="idc">IDC</option></select></label><label>Correo de contacto<input name="email" type="email"></label><label>Teléfono<input name="phone"></label><fieldset class="span-2 coverage-fieldset" id="employee-coverage" hidden><legend>Estados de cobertura del IDC</legend><p class="tiny">Selecciona al menos un estado. Puedes elegir varios.</p>'+stateCheckboxes(d.states)+'</fieldset><div class="span-2"><button class="primary">Agregar persona</button></div></form><p class="error" id="catalog-error" role="alert"></p></section>');
  }catch(err){toast(err.message,true);}
 }
@@ -275,8 +282,7 @@ document.addEventListener("submit", async (e) => {
       state.token = response.token;
       state.user = response.user;
       localStorage.setItem("fc_token", state.token);
-      await loadTickets();
-      renderDashboard();
+      await boot();
     } catch (err) {
       const error = document.getElementById("login-error");
       if (error) error.textContent = err.message;
@@ -367,6 +373,7 @@ document.addEventListener("click", async (e) => {
   if (button.id === "refresh") return refresh();
   const act = button.dataset.act;
   const id = button.dataset.id;
+  if(act==='retry-boot')return boot();
   if(act==='services'||act==='analytics'||(act==='personnel'&&state.user?.role==='director')){state.view=act;state.analyticsRequest++;renderDashboard();return;}
   if(act==='analytics-csv')return exportAnalyticsCsv();
   if(act==='edit-coverage')return editCoverage(id);
@@ -438,13 +445,14 @@ async function showPersonnel(){
     state.catalogs=catalogs;
     personnelRows=[...accounts.users.map(x=>({...x,source:'users',type:x.role})),...catalogs.employees.map(x=>({...x,source:'employees',type:x.kind}))];
     main.innerHTML='<div class="heading-row"><div><div class="eyebrow">Control directivo</div><h1>Empleados y accesos</h1><p>Administra cuentas, ingenieros de apoyo y personal IDC.</p></div><button class="primary" data-act="person-new">＋ Agregar persona</button></div><p class="coverage-hint">Las cuentas de administrador y directivo tienen acceso a la plataforma. Los ingenieros e IDC forman parte del directorio operativo. Eliminar realiza una baja y conserva los tickets.</p><div class="toolbar"><label>Buscar<input type="search" id="person-search" placeholder="Nombre, correo o teléfono" value="'+esc(personnelQuery)+'"></label><label>Perfil<select id="person-kind"><option value="">Todos los perfiles</option>'+Object.entries({...ROLE,logistics:'Ingeniero de apoyo',idc:'IDC'}).map(([k,v])=>'<option value="'+k+'"'+(personnelKind===k?' selected':'')+'>'+v+'</option>').join('')+'</select></label><label>Estado<select id="person-status"><option value="">Todos</option><option value="active"'+(personnelStatus==='active'?' selected':'')+'>Activos</option><option value="inactive"'+(personnelStatus==='inactive'?' selected':'')+'>Dados de baja</option></select></label><button class="secondary" data-act="person-refresh">Actualizar</button></div><p id="person-count" role="status"></p><div id="person-list"></div>';
+    document.querySelector('#workspace-main .heading-row').insertAdjacentHTML('beforeend','<button class="secondary" data-act="person-audit">Bitácora de personal</button>');
     renderPersonnelRows();
   }catch(err){if(state.view==='personnel'&&state.user){main.innerHTML='<p class="error" role="alert">'+esc(err.message)+'</p><button class="secondary" data-act="person-refresh">Reintentar</button>';}}
 }
 function renderPersonnelRows(){
   const rows=personnelRows.filter(x=>(!personnelKind||x.type===personnelKind)&&(!personnelStatus||x.active===(personnelStatus==='active'))&&[x.name,x.email,x.phone].join(' ').toLocaleLowerCase('es').includes(personnelQuery.toLocaleLowerCase('es')));
   document.getElementById('person-count').textContent=rows.length+' de '+personnelRows.length+' personas';
-  document.getElementById('person-list').innerHTML=rows.length?rows.map(x=>'<article class="catalog-row"><div><strong>'+esc(x.name)+'</strong> <span class="pill '+(x.active?'green':'')+'">'+(x.active?'Activo':'Baja')+'</span><p>'+esc(ROLE[x.type]||{logistics:'Ingeniero de apoyo',idc:'IDC'}[x.type])+' · '+esc(x.email||'Sin correo')+'</p>'+(x.phone?'<p>'+esc(x.phone)+'</p>':'')+(x.type==='idc'?'<p class="coverage-note">'+esc(coverageText(x.coverage_states))+'</p>':'')+'</div><div class="row-actions"><button class="secondary" data-act="person-edit" data-source="'+x.source+'" data-id="'+esc(x.id)+'">Editar</button>'+(x.active&&!(x.source==='users'&&String(x.id)===String(state.user.id))?'<button class="quiet" data-act="person-delete" data-source="'+x.source+'" data-id="'+esc(x.id)+'">Eliminar / dar de baja</button>':'')+'</div></article>').join(''):'<div class="empty">No hay personas con esos filtros.</div>';
+  document.getElementById('person-list').innerHTML=rows.length?rows.map(x=>'<article class="catalog-row"><div><strong>'+esc(x.name)+'</strong> <span class="pill '+(x.active?'green':'')+'">'+(x.active?'Activo':'Baja')+'</span><p>'+esc(ROLE[x.type]||{logistics:'Ingeniero de apoyo',idc:'IDC'}[x.type])+' · '+esc(x.email||'Sin correo')+'</p>'+(x.phone?'<p>'+esc(x.phone)+'</p>':'')+(x.type==='idc'?'<p class="coverage-note">'+esc(coverageText(x.coverage_states))+'</p>':'')+'</div><div class="row-actions"><button class="secondary" data-act="person-edit" data-source="'+x.source+'" data-id="'+esc(x.id)+'">Editar</button>'+(x.active&&!(x.source==='users'&&String(x.id)===String(state.user.id))?'<button class="quiet" data-act="person-delete" data-source="'+x.source+'" data-id="'+esc(x.id)+'">Eliminar / dar de baja</button>':'')+'<button class="quiet" data-act="person-history" data-source="'+x.source+'" data-id="'+esc(x.id)+'">Historial</button></div></article>').join(''):'<div class="empty">No hay personas con esos filtros.</div>';
 }
 function personModal(source,id){
   const x=id?personnelRows.find(x=>x.source===source&&String(x.id)===String(id)):null;
@@ -470,8 +478,10 @@ document.addEventListener('change',e=>{
 });
 document.addEventListener('click',async e=>{
   const b=e.target.closest('button[data-act^="person-"]');if(!b||state.user?.role!=='director')return;
+  if(b.dataset.act==='person-audit')return showPersonnelAudit();
   if(b.dataset.act==='person-new')return personModal();
   if(b.dataset.act==='person-refresh')return showPersonnel();
+  if(b.dataset.act==='person-history')return showPersonnelAudit(b.dataset.source,b.dataset.id);
   if(b.dataset.act==='person-edit')return personModal(b.dataset.source,b.dataset.id);
   if(b.dataset.act==='person-delete'){
     const x=personnelRows.find(x=>x.source===b.dataset.source&&String(x.id)===b.dataset.id);
@@ -494,4 +504,65 @@ document.addEventListener('submit',async e=>{
     await showPersonnel();toast('Persona guardada.');
   }catch(err){const error=document.getElementById('person-error');if(error)error.textContent=err.message;}
   finally{submit.disabled=false;}
+});
+
+const AUDIT_FIELDS={name:'Nombre',email:'Correo',phone:'Teléfono',role:'Rol',kind:'Tipo de personal',active:'Estado',coverage_states:'Cobertura'};
+const AUDIT_ACTIONS={created:'Alta',updated:'Modificación',deactivated:'Baja',reactivated:'Reactivación',password_changed:'Cambio de contraseña'};
+async function showPersonnelAudit(type,id){
+  const query=new URLSearchParams();if(type)query.set('type',type);if(id)query.set('target_id',id);
+  const modal=showModal('Bitácora de personal','<p>Autor, fecha y cambios registrados desde la activación de la bitácora.</p><div id="person-audit-list" class="timeline"></div><p id="audit-error" class="error" role="alert"></p><button class="secondary" id="audit-more">Cargar movimientos</button>');
+  const list=modal.querySelector('#person-audit-list'),more=modal.querySelector('#audit-more'),error=modal.querySelector('#audit-error');
+  const format=(key,value)=>value==null?'—':key==='active'?(value?'Activo':'Baja'):key==='role'?(ROLE[value]||value):key==='kind'?({logistics:'Ingeniero de apoyo',idc:'IDC'}[value]||value):Array.isArray(value)?value.join(', '):String(value);
+  async function load(){
+    more.disabled=true;error.textContent='';
+    try{
+      const data=await api('/api/personnel/events?'+query.toString());if(!modal.isConnected)return;
+      list.insertAdjacentHTML('beforeend',data.events.map(event=>{
+        const before=event.before_data||{},after=event.after_data||{};
+        const rows=Object.keys(AUDIT_FIELDS).filter(key=>JSON.stringify(before[key])!==JSON.stringify(after[key])).map(key=>'<tr><th scope="row">'+AUDIT_FIELDS[key]+'</th><td>'+esc(format(key,before[key]))+'</td><td>'+esc(format(key,after[key]))+'</td></tr>').join('');
+        return '<article class="timeline-item"><strong>'+esc(AUDIT_ACTIONS[event.action]||event.action)+' · '+esc(after.name||before.name||'Persona')+'</strong><p>'+esc(event.actor_name)+' ('+esc(ROLE[event.actor_role]||event.actor_role)+') · '+esc(fmtDate(event.created_at))+'</p>'+(rows?'<div class="audit-table-wrap"><table class="audit-table"><thead><tr><th>Campo</th><th>Antes</th><th>Después</th></tr></thead><tbody>'+rows+'</tbody></table></div>':'')+(event.credential_changed?'<p>Se estableció o cambió la contraseña. Su contenido no se registra.</p>':'')+'</article>';
+      }).join(''));
+      if(!data.events.length&&!list.children.length)list.innerHTML='<p>No hay movimientos registrados.</p>';
+      if(data.next_before){query.set('before',data.next_before);more.textContent='Cargar más';more.hidden=false;}else more.hidden=true;
+    }catch(err){error.textContent=err.message;more.textContent='Reintentar';}
+    finally{more.disabled=false;}
+  }
+  more.addEventListener('click',load);await load();
+}
+function readEvidenceFile(file){
+  if(!file||file.size===0||file.size>5*1024*1024||!['image/jpeg','image/png','image/webp','application/pdf'].includes(file.type))return Promise.reject(new Error('Selecciona una foto JPG, PNG, WebP o PDF de hasta 5 MB.'));
+  return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('No se pudo leer el archivo.'));reader.readAsDataURL(file);});
+}
+document.addEventListener('change',async e=>{
+  if(e.target.name!=='file'||e.target.form?.id!=='evidence-upload-form')return;
+  const file=e.target.files[0],preview=document.getElementById('upload-local-preview'),error=document.getElementById('upload-error');
+  preview.replaceChildren();error.textContent='';if(!file)return;
+  try{
+    const data=await readEvidenceFile(file);if(!preview.isConnected||e.target.files[0]!==file)return;
+    if(file.type.startsWith('image/')){const img=document.createElement('img');img.src=data;img.alt='Vista previa de '+file.name;img.className='evidence-image';preview.appendChild(img);}
+    else preview.textContent='PDF seleccionado: '+file.name+' · '+Math.ceil(file.size/1024)+' KB. Podrás abrir la vista previa después de subirlo.';
+  }catch(err){error.textContent=err.message;}
+});
+document.addEventListener('submit',async e=>{
+  const form=e.target;if(form.id!=='evidence-upload-form')return;e.preventDefault();
+  const file=form.elements.file.files[0],error=form.querySelector('#upload-error'),status=form.querySelector('#upload-status'),button=form.querySelector('[type="submit"]');
+  const ticketId=document.getElementById('modal-backdrop').dataset.ticketId;
+  button.disabled=true;status.textContent=' Subiendo archivo…';error.textContent='';
+  try{
+    const data=await readEvidenceFile(file);
+    const result=await api('/api/tickets/'+encodeURIComponent(ticketId)+'/evidence/upload',{method:'POST',body:JSON.stringify({label:form.elements.label.value,filename:file.name,mime_type:file.type,data:data.split(',')[1]})});
+    toast(result.message);await openDetail(ticketId);
+  }catch(err){error.textContent=err.message;}
+  finally{button.disabled=false;status.textContent='';}
+});
+document.addEventListener('click',async e=>{
+  const button=e.target.closest('button[data-act="preview-evidence"]');if(!button)return;
+  const container=document.getElementById('evidence-preview-'+button.dataset.evidenceId);button.disabled=true;
+  try{
+    const file=await api('/api/tickets/'+encodeURIComponent(button.dataset.id)+'/evidence/'+encodeURIComponent(button.dataset.evidenceId)+'/access');
+    if(!container.isConnected)return;
+    container.innerHTML=(file.mime_type.startsWith('image/')?'<img class="evidence-image" src="'+esc(file.url)+'" alt="'+esc(file.filename)+'" referrerpolicy="no-referrer">':'<iframe class="evidence-document" src="'+esc(file.url)+'" title="'+esc(file.filename)+'" referrerpolicy="no-referrer"></iframe>')+'<p><a class="link" target="_blank" rel="noopener noreferrer" href="'+esc(file.url)+'">Abrir archivo</a> · Acceso temporal de 60 segundos.</p>';
+    window.setTimeout(()=>{if(container.isConnected)container.innerHTML='<p>La vista previa caducó. Pulsa Vista previa para volver a abrirla.</p>';},60000);
+  }catch(err){toast(err.message,true);}
+  finally{button.disabled=false;}
 });

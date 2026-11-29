@@ -14,10 +14,10 @@ if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
 const app = express();
 app.disable("x-powered-by");
 app.use(helmet({ contentSecurityPolicy: false }));
-app.use(express.json({ limit: "1mb" }));
+app.use(express.json({ limit: "8mb" }));
 app.use(express.static(path.join(__dirname, "..", "public")));
 
-require("./api")(app, { pool, jwt, bcrypt, analytics:require("./analytics"), jwtSecret:process.env.JWT_SECRET, randomUUID:require("crypto").randomUUID });
+require("./api")(app, { pool, jwt, bcrypt, analytics:require("./analytics"), jwtSecret:process.env.JWT_SECRET, randomUUID:require("crypto").randomUUID, storage:require('./evidence-storage')({baseUrl:process.env.SUPABASE_URL,apiKey:process.env.SUPABASE_SERVICE_ROLE_KEY}) });
 
 if (require.main === module) {
   const port = Number(process.env.PORT || 3000);
