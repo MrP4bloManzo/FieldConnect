@@ -1,7 +1,7 @@
 "use strict";
 
 const app = document.getElementById("app");
-const state = { token: localStorage.getItem("fc_token") || "", user: null, tickets: [], filter: "", query: "", view:"services", catalogs:null, analyticsQuery:{period:"month"}, analyticsData:null, analyticsRequest:0 };
+const state = { token: localStorage.getItem("fc_token") || "", user: null, tickets: [], summary:null, pagination:{page:1,page_size:25,total:0,total_pages:1}, page:1, pageSize:25, ticketsRequest:0, filter: "", query: "", view:"services", catalogs:null, analyticsQuery:{period:"month"}, analyticsData:null, analyticsRequest:0 };
 const CHECKLIST = [
   "Se verificó el alcance solicitado",
   "Se realizaron las actividades técnicas",
@@ -53,24 +53,30 @@ function logout(showMessage) {
   state.view="services";state.analyticsData=null;state.analyticsRequest++;
   state.token = "";
   state.user = null;
+  state.ticketsRequest++;state.tickets=[];state.summary=null;state.page=1;state.pageSize=25;state.filter='';state.query='';state.pagination={page:1,page_size:25,total:0,total_pages:1};
   localStorage.removeItem("fc_token");
   loginView();
   if (showMessage) toast("Sesión cerrada.");
 }
-async function loadTickets() {
+async function loadTickets({page=state.page,pageSize=state.pageSize}={}) {
+  const request=++state.ticketsRequest,token=state.token;
   const params = new URLSearchParams();
+  params.set('page',page);params.set('page_size',pageSize);
   if (state.filter) params.set("status", state.filter);
   if (state.query) params.set("q", state.query);
   const data = await api("/api/tickets?" + params.toString());
+  if(request!==state.ticketsRequest||token!==state.token)return false;
   state.tickets = data.tickets;
+  state.summary=data.summary;state.pagination=data.pagination;
+  state.page=data.pagination.page;state.pageSize=data.pagination.page_size;
+  return true;
 }
 async function boot() {
   if (!state.token) return loginView();
   try {
     const me = await api("/api/auth/me");
     state.user = me.user;
-    await loadTickets();
-    renderDashboard();
+    if(await loadTickets())renderDashboard();
   } catch (err) {
     if(err.status===401||!state.token)return;
     app.innerHTML='<main class="login-shell"><section class="panel"><h1>No pudimos cargar la plataforma</h1><p role="alert">'+esc(err.message)+'</p><p>Tu sesión se conserva. Puedes volver a intentar.</p><div class="toolbar"><button class="primary" data-act="retry-boot">Reintentar</button><button class="quiet" id="logout">Cerrar sesión</button></div></section></main>';
@@ -97,12 +103,7 @@ function card(t) {
 function renderDashboard() {
   const u = state.user;
   const list = state.tickets;
-  const counts = {
-    open:list.filter((t) => !["completed","cancelled"].includes(t.status)).length,
-    ready:list.filter((t) => t.logistics_status === "ready" && ["available","assigned"].includes(t.status)).length,
-    active:list.filter((t) => ["in_progress","on_hold"].includes(t.status)).length,
-    done:list.filter((t) => t.status === "completed").length
-  };
+  const counts = state.summary || {total:0,open:0,ready:0,active:0,done:0};
   const title = u.role === "admin" ? "Panel administrativo" : "Centro de control ejecutivo";
   app.innerHTML = '<div class="app-shell"><header class="topbar"><div class="brand"><img class="official-logo nav-logo" src="./assets/fieldconnect-logo-clean.png" alt="Logo oficial">FieldConnect <span>Group</span></div>' +
     '<div class="user-box"><div class="avatar">' + esc((u.name || "U").slice(0,1).toUpperCase()) + '</div><div><div class="user-name">' + esc(u.name) +
@@ -116,19 +117,24 @@ function renderDashboard() {
     '</div><div class="stat-note">Pendientes o en ejecución</div></div><div class="stat"><div class="stat-label">Listos para iniciar</div><div class="stat-value">' + counts.ready +
     '</div><div class="stat-note">Coordinación completada</div></div><div class="stat"><div class="stat-label">En ejecución / espera</div><div class="stat-value">' + counts.active +
     '</div><div class="stat-note">Requieren seguimiento</div></div><div class="stat"><div class="stat-label">Completados</div><div class="stat-value">' + counts.done +
-    '</div><div class="stat-note">En el conjunto visible</div></div></section><section><h2 class="section-title">Servicios y tickets</h2>' +
+    '</div><div class="stat-note">Total de la operación</div></div></section><p class="muted dashboard-totals">Totales de toda la operación: '+counts.total+' tickets registrados. Los filtros se aplican a la lista.</p><section><h2 class="section-title">Servicios y tickets</h2>' +
     '<div class="toolbar"><input id="search" type="search" placeholder="Buscar folio, cliente, proyecto o SITE ID…" value="' + esc(state.query) + '">' +
     '<select id="status-filter"><option value="">Todos los estados</option>' + Object.keys(STATUS).map((k) =>
       '<option value="' + k + '"' + (state.filter === k ? ' selected' : '') + '>' + STATUS[k] + '</option>').join("") +
     '</select><button class="secondary" id="refresh">Actualizar</button></div><div class="ticket-list">' +
     (list.length ? list.map(card).join("") : '<div class="empty"><strong>No hay tickets para mostrar</strong><p>Cambia los filtros o actualiza la lista.</p></div>') +
-    '</div></section></div></main><footer class="site-footer">FieldConnect Group · Conectando tecnología en todas partes</footer></div>';
+    '</div>'+ticketPagination()+'</section></div></main><footer class="site-footer">FieldConnect Group · Conectando tecnología en todas partes</footer></div>';
   if(u.role==='director')document.querySelector('.workspace-tabs').insertAdjacentHTML('beforeend','<button data-act="personnel" aria-pressed="'+(state.view==='personnel')+'">Empleados y accesos</button>');
   if(state.view==='personnel')showPersonnel();
   if(state.view==='analytics')showAnalytics();
 }
-async function refresh() {
-  try { await loadTickets(); renderDashboard(); }
+function ticketPagination(){
+  const p=state.pagination,first=p.total?(p.page-1)*p.page_size+1:0,last=p.total?first+state.tickets.length-1:0;
+  const button=(page,label,disabled)=>'<button class="secondary" data-act="ticket-page" data-page="'+page+'"'+(disabled?' disabled':'')+'>'+label+'</button>';
+  return '<nav class="ticket-pagination" aria-label="Paginación de tickets"><p role="status" aria-live="polite">Mostrando '+first+'–'+last+' de '+p.total+' tickets · Página '+p.page+' de '+p.total_pages+'</p><div class="pagination-actions">'+button(1,'Primera',p.page===1)+button(p.page-1,'Anterior',p.page===1)+button(p.page+1,'Siguiente',p.page===p.total_pages)+button(p.total_pages,'Última',p.page===p.total_pages)+'</div><label>Tickets por página<select id="ticket-page-size">'+[10,25,50,100].map(n=>'<option value="'+n+'"'+(n===state.pageSize?' selected':'')+'>'+n+'</option>').join('')+'</select></label></nav>';
+}
+async function refresh(options={}) {
+  try { if(await loadTickets(options))renderDashboard(); }
   catch (err) { toast(err.message, true); }
 }
 function showModal(title, html) {
@@ -373,6 +379,7 @@ document.addEventListener("click", async (e) => {
   if (button.id === "refresh") return refresh();
   const act = button.dataset.act;
   const id = button.dataset.id;
+  if(act==='ticket-page')return refresh({page:Number(button.dataset.page)});
   if(act==='retry-boot')return boot();
   if(act==='services'||act==='analytics'||(act==='personnel'&&state.user?.role==='director')){state.view=act;state.analyticsRequest++;renderDashboard();return;}
   if(act==='analytics-csv')return exportAnalyticsCsv();
@@ -406,6 +413,7 @@ document.addEventListener("click", async (e) => {
 });
 
 document.addEventListener("change", async (e) => {
+  if(e.target.id==='ticket-page-size')return refresh({page:1,pageSize:Number(e.target.value)});
   if(e.target.id==='analytics-period'){
     const custom=e.target.value==='custom';document.querySelectorAll('.custom-date').forEach(label=>{label.hidden=!custom;label.querySelector('input').required=custom;});return;
   }
@@ -415,19 +423,19 @@ document.addEventListener("change", async (e) => {
   }
   if (e.target && e.target.id === "status-filter") {
     state.filter = e.target.value;
-    await refresh();
+    await refresh({page:1});
   }
 });
 document.addEventListener("keydown", async (e) => {
   if (e.target && e.target.id === "search" && e.key === "Enter") {
     state.query = e.target.value;
-    await refresh();
+    await refresh({page:1});
   }
 });
 document.addEventListener("change", async (e) => {
   if (e.target && e.target.id === "search") {
     state.query = e.target.value;
-    await refresh();
+    await refresh({page:1});
   }
 });
 

@@ -255,9 +255,29 @@ test('migration, catalogs, tracking and the two authorized logins',async t=>{
       d=await api('/api/analytics?period=custom&from=2001-01-02&to=2001-01-03','GET',null,admin.token);assert.equal(d.summary.evaluated,3);assert.equal(d.summary.satisfaction_rate,33.3);
       const empty=await api('/api/analytics?period=custom&from=1999-01-01&to=1999-01-02','GET',null,admin.token);assert.equal(empty.summary.created,0);assert.equal(empty.summary.satisfaction_rate,null);assert.equal(empty.summary.avg_resolution_hours,null);
       assert.equal((await api('/api/analytics?period=custom&from=2026-02-29&to=2026-03-01','GET',null,admin.token)).status,400);
+      const prior=(await api('/api/tickets?page_size=1','GET',null,admin.token)).summary;
       await db.query("INSERT INTO tickets(folio,client,project,site_id,service_type,site_name,region,address,scope,company_id,access_folio,logistics_owner,idc_owner,created_at) SELECT 'BULK-'||n,'','BULK','','Cableado','Sitio','Colima','Domicilio','Alcance',$1,'ENT-BULK',$2,$3,'2002-01-02T18:00:00Z' FROM generate_series(1,305) n",[company.id,support.id,field.id]);
-      assert.equal((await api('/api/tickets?q=BULK','GET',null,admin.token)).tickets.length,300);
+      const listed=await api('/api/tickets?q=BULK','GET',null,admin.token);assert.equal(listed.tickets.length,25);assert.equal(listed.pagination.total,305);
+      assert.deepEqual(listed.summary,{...prior,total:prior.total+305,open:prior.open+305});
       const bulk=await api('/api/analytics?period=custom&from=2002-01-02&to=2002-01-02','GET',null,admin.token);assert.equal(bulk.summary.created,305);
+    });
+    await t.test('ticket pagination reaches all records, keeps global totals and handles bounds',async()=>{
+      // Identical timestamps exercise the unique ID tie-breaker across page boundaries.
+      await db.query("UPDATE tickets SET updated_at='2002-01-02T18:00:00Z' WHERE project='BULK'");
+      const ids=[],summaries=[];
+      for(let page=1;page<=4;page++){
+        const d=await api('/api/tickets?q=BULK&page_size=100&page='+page,'GET',null,admin.token);assert.equal(d.status,200,d.error);
+        assert.deepEqual(d.pagination,{page,page_size:100,total:305,total_pages:4});assert.equal(d.tickets.length,page===4?5:100);
+        ids.push(...d.tickets.map(x=>x.id));summaries.push(d.summary);
+      }
+      assert.equal(new Set(ids).size,305);
+      for(const s of summaries)assert.deepEqual(s,summaries[0]);
+      const again=await api('/api/tickets?q=BULK&page_size=100&page=1','GET',null,director.token);assert.deepEqual(again.tickets.map(x=>x.id),ids.slice(0,100));
+      const last=await api('/api/tickets?q=BULK&page_size=100&page=2147483647','GET',null,admin.token);assert.equal(last.pagination.page,4);assert.deepEqual(last.tickets.map(x=>x.id),ids.slice(300));
+      const empty=await api('/api/tickets?q=NO-MATCH-XYZ-UNIQUE&page=999','GET',null,director.token);assert.equal(empty.status,200,empty.error);assert.deepEqual(empty.pagination,{page:1,page_size:25,total:0,total_pages:1});assert.deepEqual(empty.tickets,[]);assert.deepEqual(empty.summary,summaries[0]);
+      const completed=await api('/api/tickets?status=completed&page_size=1','GET',null,admin.token);assert.equal(completed.pagination.total,completed.summary.done);assert.deepEqual(completed.summary,summaries[0]);
+      for(const q of ['page=0','page=-1','page=1.5','page=2147483648','page=bad','page_size=0','page_size=101','page_size=1.5','page_size=','status=wrong'])assert.equal((await api('/api/tickets?'+q,'GET',null,admin.token)).status,400,q);
+      assert.equal((await api('/api/tickets?page=2&page_size=100')).status,401);
     });
     await t.test('changing a password invalidates previous sessions',async()=>{
       const changed=await api('/api/auth/password','POST',{current_password:password,new_password:'New-test-password-2026!'},director.token);

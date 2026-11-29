@@ -32,6 +32,10 @@ Los accesos iniciales y contraseñas están en `.local/ACCESOS.txt` del equipo d
 
 ## Analítica
 
+El panel de operación muestra **totales globales** calculados en PostgreSQL: servicios activos, listos para iniciar, en ejecución/espera y completados. Los filtros de estado y búsqueda afectan únicamente a la lista. Los tickets se paginan con 25 elementos por defecto y opciones de 10, 25, 50 o 100; se indica el rango visible, el total de coincidencias y la página. Cambiar filtros o cantidad reinicia la lista en la primera página. Las páginas fuera de rango se ajustan a la última disponible.
+
+`GET /api/tickets` admite `page` (entero positivo), `page_size` (1–100), `status` y `q`. Devuelve `tickets`, `pagination` (`page`, `page_size`, `total`, `total_pages`) y `summary` (`total`, `open`, `ready`, `active`, `done`). Contadores, número de coincidencias y página se calculan en una sola sentencia para mantener el mismo estado de datos. La lista se ordena por última actualización e ID descendentes; ya no existe el límite global de 300 tickets. Si se actualizan tickets entre peticiones, su posición puede cambiar al navegar o refrescar.
+
 **Analítica y reportes** ofrece semana actual (lunes a domingo), mes actual, rango de fechas y todo el historial, con exportación CSV. Los días se interpretan en `America/Mexico_City` e incluyen la fecha final completa.
 
 Los reportes muestran creados, abiertos, completados, estados, tipos de servicio, prioridades, empresas, estados de México, asignaciones IDC y tiempos medios de cierre. Las distribuciones se basan en los tickets creados dentro del rango; los cierres y tiempos usan la fecha real de finalización. La tasa de cierre corresponde a los completados de la cohorte creada en el periodo.

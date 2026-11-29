@@ -25,3 +25,23 @@ test('ticket loading failure after valid authentication keeps the session',async
   const {ctx,app,store}=browser(async()=>++calls===1?{status:200,ok:true,json:async()=>({user:{name:'Directivo',role:'director'}})}:{status:500,ok:false,json:async()=>({error:'Error temporal'})});
   await vm.runInContext('boot()',ctx);assert.equal(store.get('fc_token'),'saved-session');assert.match(app.innerHTML,/Reintentar/);
 });
+test('ticket pages preserve filters and expose server totals instead of counting loaded cards',async()=>{
+  const calls=[];
+  const payload={tickets:[],summary:{total:350,open:320,ready:17,active:20,done:25},pagination:{page:2,page_size:25,total:70,total_pages:3}};
+  const {ctx,app}=browser(async(url)=>{calls.push(url);return {status:200,ok:true,json:async()=>payload};});
+  vm.runInContext("state.filter='completed';state.query='Empresa';state.user={role:'admin',name:'Admin'}",ctx);
+  await vm.runInContext('loadTickets({page:2})',ctx);
+  assert.match(calls[0],/page=2/);assert.match(calls[0],/page_size=25/);assert.match(calls[0],/status=completed/);assert.match(calls[0],/q=Empresa/);
+  vm.runInContext('renderDashboard()',ctx);assert.match(app.innerHTML,/350 tickets registrados/);assert.match(app.innerHTML,/class="stat-value">320</);assert.match(app.innerHTML,/class="stat-value">25</);assert.match(app.innerHTML,/Página 2 de 3/);
+  const nav=vm.runInContext('ticketPagination()',ctx);assert.match(nav,/data-page="3"/);assert.match(nav,/Tickets por página/);
+});
+test('a slow page response cannot overwrite the latest requested page or a signed-out session',async()=>{
+  const pending=[];
+  const {ctx}=browser(()=>new Promise(resolve=>pending.push(resolve)));
+  const payload=page=>({status:200,ok:true,json:async()=>({tickets:[],summary:{total:70},pagination:{page,page_size:25,total:70,total_pages:3}})});
+  const first=vm.runInContext('loadTickets({page:1})',ctx),second=vm.runInContext('loadTickets({page:2})',ctx);
+  pending[1](payload(2));await second;pending[0](payload(1));await first;
+  assert.equal(vm.runInContext('state.page',ctx),2);
+  const third=vm.runInContext('loadTickets({page:3})',ctx);vm.runInContext('logout(false)',ctx);pending[2](payload(3));await third;
+  assert.equal(vm.runInContext('state.summary',ctx),null);assert.equal(vm.runInContext('state.tickets.length',ctx),0);
+});

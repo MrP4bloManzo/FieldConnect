@@ -34,6 +34,8 @@ La empresa se escribe en el formulario. La API busca su nombre normalizado (espa
 
 `GET /api/analytics` agrega todos los registros del periodo, independientemente del límite de la lista de tickets. Acepta `period=week|month|custom|all`, `from` y `to` para un rango personalizado y `group=day|week|month` opcional. Las fechas usan Ciudad de México y la fecha final se incluye completa. El máximo por consulta es diez años.
 
+`GET /api/tickets?page=1&page_size=25` devuelve una página de tickets, metadatos en `pagination` y totales globales en `summary`. Se mantienen los filtros `q` y `status` entre páginas; estos no alteran `summary`. El tamaño máximo de página es 100 y las páginas fuera de rango se ajustan a la última disponible (página 1 si no hay coincidencias). No se necesita una migración para activar esta paginación.
+
 `PUT /api/tickets/:id/satisfaction` guarda o actualiza la evaluación de un ticket completado y registra un evento de auditoría. Los estados disponibles son `satisfied`, `neutral`, `unsatisfied` y `null` (sin evaluación). Al completar el servicio también se puede enviar `satisfaction` y `satisfaction_notes`.
 
 Los índices de `created_at` y `closed_at` apoyan los reportes. `src/migration-analytics.sql` conserva los tickets históricos y deja sin estado o evaluación los datos que no se hayan registrado. No infiere satisfacción a partir de un cierre.

@@ -288,9 +288,16 @@ app.put('/api/tickets/:id/satisfaction',authenticate,asyncRoute(async(req,res)=>
 }));
 
 app.get("/api/tickets", authenticate, asyncRoute(async (req, res) => {
+  const positiveInt=(value,fallback,max)=>{
+    if(value===undefined)return fallback;
+    if(typeof value!=='string'||! /^[1-9]\d*$/.test(value)||!Number.isSafeInteger(Number(value))||Number(value)>max)throw inputError('Página o cantidad por página inválida.');
+    return Number(value);
+  };
+  const page=positiveInt(req.query.page,1,2147483647),pageSize=positiveInt(req.query.page_size,25,100);
   const params = [];
   const conditions = [];
   if (req.query.status) {
+    if(!['available','assigned','in_progress','on_hold','completed','cancelled'].includes(req.query.status))throw inputError('Estado de ticket inválido.');
     params.push(String(req.query.status));
     conditions.push("t.status=$" + params.length);
   }
@@ -299,10 +306,30 @@ app.get("/api/tickets", authenticate, asyncRoute(async (req, res) => {
     const n = params.length;
     conditions.push("(t.folio ILIKE $" + n + " OR t.client ILIKE $" + n + " OR t.site_id ILIKE $" + n + " OR t.project ILIKE $" + n + " OR t.access_folio ILIKE $" + n + ")");
   }
-  const sql = ticketSelect + (conditions.length ? " WHERE " + conditions.join(" AND ") : "") +
-    " ORDER BY t.updated_at DESC LIMIT 300";
+  params.push(pageSize,page);
+  const sizeParam='$'+(params.length-1),pageParam='$'+params.length;
+  // One statement gives the totals and page the same PostgreSQL snapshot.
+  // Global counters deliberately do not depend on the list filters.
+  const sql=`WITH summary AS (
+    SELECT COUNT(*)::int AS total,
+      COUNT(*) FILTER (WHERE status NOT IN ('completed','cancelled'))::int AS open,
+      COUNT(*) FILTER (WHERE logistics_status='ready' AND status IN ('available','assigned'))::int AS ready,
+      COUNT(*) FILTER (WHERE status IN ('in_progress','on_hold'))::int AS active,
+      COUNT(*) FILTER (WHERE status='completed')::int AS done FROM tickets
+  ), filtered AS (
+    SELECT t.id,t.updated_at FROM tickets t ${conditions.length?'WHERE '+conditions.join(' AND '):''}
+  ), bounds AS (
+    SELECT COUNT(*)::int AS total,GREATEST(1,CEIL(COUNT(*)::numeric/${sizeParam}::int)::int) AS pages FROM filtered
+  ), page_ids AS (
+    SELECT id FROM filtered ORDER BY updated_at DESC,id DESC LIMIT ${sizeParam}::int
+    OFFSET (SELECT (LEAST(${pageParam}::int,pages)-1)::bigint*${sizeParam}::int FROM bounds)
+  ) SELECT row_to_json(summary) AS summary,
+    json_build_object('page',LEAST(${pageParam}::int,bounds.pages),'page_size',${sizeParam}::int,'total',bounds.total,'total_pages',bounds.pages) AS pagination,
+    COALESCE((SELECT json_agg(row_to_json(d) ORDER BY d.updated_at DESC,d.id DESC)
+      FROM (${ticketSelect} JOIN page_ids p ON p.id=t.id) d),'[]'::json) AS tickets
+    FROM summary CROSS JOIN bounds`;
   const result = await pool.query(sql, params);
-  res.json({ tickets: result.rows });
+  res.json(result.rows[0]);
 }));
 
 app.post("/api/tickets", authenticate, roles(ADMIN,DIRECTOR), asyncRoute(async (req, res) => {
