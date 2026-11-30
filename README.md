@@ -32,6 +32,12 @@ Los accesos iniciales y contraseñas están en `.local/ACCESOS.txt` del equipo d
 
 ## Analítica
 
+El diseño visual se creó con Lovable y se integró como `public/fieldconnect-redesign.css`, conservando la aplicación y API existentes. La referencia editable está en [Lovable](https://lovable.dev/projects/98da24a6-a294-422f-8047-168a28c70f53); sus datos de muestra son ilustrativos, mientras que la web operativa sigue consultando los registros de Supabase.
+
+En **Analítica y reportes → Generar reporte PDF** se consulta el periodo actual del formulario y se eligen título, destinatario, observaciones y secciones. El PDF descargable incluye logo oficial, fuentes incrustadas, autor, fecha de emisión en Ciudad de México, tablas con cabeceras repetidas y numeración de páginas. No utiliza capturas de la pantalla ni limita los datos a la página de tickets visible. Los informes se generan en el navegador con bibliotecas servidas desde la propia web; los datos no se envían a Lovable ni a un servicio de conversión. El CSV sigue disponible.
+
+Las secciones disponibles son resumen, tendencia, estados, satisfacción, tipos de servicio, prioridades, empresas, estados de México e IDC. La gráfica PDF agrupa visualmente tendencias extensas, pero su tabla conserva todos los intervalos. Los cierres sin evaluación aparecen como **Sin evaluación**, sin inferir satisfacción.
+
 El panel de operación muestra **totales globales** calculados en PostgreSQL: servicios activos, listos para iniciar, en ejecución/espera y completados. Los filtros de estado y búsqueda afectan únicamente a la lista. Los tickets se paginan con 25 elementos por defecto y opciones de 10, 25, 50 o 100; se indica el rango visible, el total de coincidencias y la página. Cambiar filtros o cantidad reinicia la lista en la primera página. Las páginas fuera de rango se ajustan a la última disponible.
 
 `GET /api/tickets` admite `page` (entero positivo), `page_size` (1–100), `status` y `q`. Devuelve `tickets`, `pagination` (`page`, `page_size`, `total`, `total_pages`) y `summary` (`total`, `open`, `ready`, `active`, `done`). Contadores, número de coincidencias y página se calculan en una sola sentencia para mantener el mismo estado de datos. La lista se ordena por última actualización e ID descendentes; ya no existe el límite global de 300 tickets. Si se actualizan tickets entre peticiones, su posición puede cambiar al navegar o refrescar.

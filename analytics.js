@@ -10,7 +10,7 @@ async function showAnalytics() {
       <label class="custom-date"${q.period!=='custom'?' hidden':''}>Desde<input type="date" name="from" value="${esc(q.from||'')}"${q.period==='custom'?' required':''}></label>
       <label class="custom-date"${q.period!=='custom'?' hidden':''}>Hasta<input type="date" name="to" value="${esc(q.to||'')}"${q.period==='custom'?' required':''}></label>
       <label>Agrupar tendencia<select name="group"><option value="">Automático</option>${[['day','Por día'],['week','Por semana'],['month','Por mes']].map(([k,v])=>`<option value="${k}"${q.group===k?' selected':''}>${v}</option>`).join('')}</select></label>
-      <button class="primary" type="submit">Aplicar periodo</button><button class="secondary" type="button" data-act="analytics-csv" id="analytics-export" disabled>Descargar CSV</button>
+      <button class="primary" type="submit">Aplicar periodo</button><button class="primary" type="button" data-act="analytics-pdf" id="analytics-pdf" disabled>Generar reporte PDF</button><button class="secondary" type="button" data-act="analytics-csv" id="analytics-export" disabled>Descargar CSV</button>
       <p class="error span-full" id="analytics-error" role="alert"></p>
     </form><p class="report-period" id="analytics-period-caption" role="status">Consultando el periodo…</p><div id="analytics-content" aria-live="polite"><div class="empty">Cargando indicadores…</div></div>`;
   await loadAnalytics(q);
@@ -18,7 +18,7 @@ async function showAnalytics() {
 async function loadAnalytics(query) {
   const request=++state.analyticsRequest;
   const error=document.getElementById('analytics-error');if(error)error.textContent='';
-  const exportButton=document.getElementById('analytics-export');if(exportButton)exportButton.disabled=true;
+  const exportButtons=['analytics-export','analytics-pdf'].map(id=>document.getElementById(id)).filter(Boolean);exportButtons.forEach(button=>button.disabled=true);
   const submit=document.querySelector('#analytics-form button[type="submit"]');if(submit)submit.disabled=true;
   try {
     const params=new URLSearchParams(Object.entries(query).filter(([,v])=>v));
@@ -27,7 +27,8 @@ async function loadAnalytics(query) {
     state.analyticsData=d;state.analyticsQuery={...query,from:d.period.from,to:d.period.to};
     document.getElementById('analytics-period-caption').textContent=analyticsDateLabel(d.period.from)+' — '+analyticsDateLabel(d.period.to)+' · Hora de Ciudad de México';
     document.getElementById('analytics-content').innerHTML=analyticsContent(d);
-    if(exportButton)exportButton.disabled=false;
+    exportButtons.forEach(button=>button.disabled=false);
+    return d;
   }catch(err){
     if(state.view!=='analytics'||request!==state.analyticsRequest)return;
     state.analyticsData=null;
@@ -36,6 +37,38 @@ async function loadAnalytics(query) {
     const caption=document.getElementById('analytics-period-caption');if(caption)caption.textContent='Reporte sin actualizar';
   }finally{if(submit?.isConnected&&request===state.analyticsRequest)submit.disabled=false;}
 }
+
+let pdfAssetsPromise=null,pdfSnapshot=null;
+async function reportAssets(){
+  if(!pdfAssetsPromise)pdfAssetsPromise=Promise.all(['./assets/report-logo.png','./assets/fonts/NotoSans-Regular.ttf','./assets/fonts/NotoSans-Bold.ttf'].map(async url=>{
+    const response=await fetch(url);if(!response.ok)throw new Error('No se pudieron cargar el logo o las fuentes del reporte.');
+    const bytes=new Uint8Array(await response.arrayBuffer());let binary='';for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(binary);
+  })).then(([logo,regular,bold])=>({logo,regular,bold})).catch(err=>{pdfAssetsPromise=null;throw err;});
+  return pdfAssetsPromise;
+}
+async function configureAnalyticsPdf(){
+  const form=document.getElementById('analytics-form');if(!form||!state.user)return;
+  if(!form.reportValidity())return;
+  const query=formObject(form);if(query.period!=='custom'){delete query.from;delete query.to;}if(!query.group)delete query.group;
+  const data=await loadAnalytics(query);if(!data||state.view!=='analytics'||!state.user)return;
+  pdfSnapshot={data,token:state.token,generatedBy:state.user.name+' · '+(ROLE[state.user.role]||state.user.role)};
+  showModal('Crear reporte profesional',`<form id="pdf-report-form" class="pdf-options"><p class="muted">${esc(analyticsDateLabel(data.period.from))} al ${esc(analyticsDateLabel(data.period.to))}. El PDF incluye todos los registros del periodo para las secciones seleccionadas.</p><div class="form-grid"><label>Título del reporte<input name="title" required maxlength="120" value="Reporte ejecutivo de operaciones"></label><label>Preparado para<input name="recipient" maxlength="160" placeholder="Dirección, cliente o área destinataria"></label><label class="span-2">Observaciones del reporte<textarea name="notes" maxlength="2000" placeholder="Contexto, conclusiones u observaciones para el destinatario"></textarea></label></div><fieldset><legend>Datos que incluirá el PDF</legend><div class="pdf-section-grid">${Object.entries(FieldConnectPDF.SECTIONS).map(([key,label])=>`<label class="check-row"><input type="checkbox" name="sections" value="${key}" checked>${esc(label)}</label>`).join('')}</div></fieldset><p class="tiny">Se incluirán el logo oficial, el periodo, la fecha de emisión, el autor y la numeración de páginas. Las observaciones se muestran como información proporcionada por quien genera el reporte.</p><p class="error" id="pdf-error" role="alert"></p><div class="form-actions"><button type="button" class="quiet" data-act="close-modal">Cancelar</button><button type="submit" class="primary">Descargar PDF</button></div></form>`);
+}
+document.addEventListener('click',e=>{if(e.target.closest('button[data-act="analytics-pdf"]'))configureAnalyticsPdf().catch(err=>toast(err.message,true));});
+document.addEventListener('submit',async e=>{
+  const form=e.target;if(form.id!=='pdf-report-form')return;e.preventDefault();
+  const button=form.querySelector('[type="submit"]'),error=form.querySelector('#pdf-error'),snapshot=pdfSnapshot;error.textContent='';
+  try{
+    const options=FieldConnectPDF.normalizeOptions({...formObject(form),sections:new FormData(form).getAll('sections')});
+    if(!snapshot||snapshot.token!==state.token||!state.user)throw new Error('Inicia sesión nuevamente para generar el reporte.');
+    button.disabled=true;button.textContent='Generando PDF…';
+    const assets=await reportAssets();if(snapshot.token!==state.token||!state.user)throw new Error('La sesión cambió. Vuelve a generar el reporte.');
+    const doc=FieldConnectPDF.buildReport({jsPDF:window.jspdf.jsPDF,autoTable:(pdf,settings)=>pdf.autoTable(settings),data:snapshot.data,options,assets,generatedBy:snapshot.generatedBy});
+    doc.save('FieldConnect-Reporte-'+snapshot.data.period.from+'-'+snapshot.data.period.to+'.pdf');
+    toast('Reporte PDF generado.');document.getElementById('modal-backdrop')?.remove();pdfSnapshot=null;
+  }catch(err){error.textContent=err.message;}
+  finally{button.disabled=false;button.textContent='Descargar PDF';}
+});
 function distributionChart(title,subtitle,rows,labelMap={}) {
   const max=Math.max(1,...rows.map(x=>Number(x.total)));
   return `<section class="report-panel"><div class="panel-heading"><h2>${esc(title)}</h2><p>${esc(subtitle)}</p></div>${rows.some(x=>x.total)?`<div class="distribution">${rows.map(x=>`<div class="distribution-row"><div><span>${esc(labelMap[x.label]||x.label)}</span><strong>${x.total}</strong></div><div class="distribution-track"><span style="width:${Number(x.total)/max*100}%"></span></div></div>`).join('')}</div>`:'<div class="report-empty">Sin tickets creados en este periodo.</div>'}</section>`;
