@@ -232,6 +232,8 @@ button.is-loading{display:inline-flex;align-items:center;justify-content:center;
 @media(prefers-reduced-motion:reduce){.loading-ring,.skeleton-card i,button.is-loading:before,.ticket-card,.report-panel{animation:none!important}}
 
 /* Centro de notificaciones y adaptación a pantallas pequeñas. */
+body{min-width:0}
+body:has(.modal-backdrop){overflow:hidden}
 .notification-button{display:inline-flex;align-items:center;justify-content:center;gap:7px}
 .notification-button svg{width:18px;height:18px;flex:none}
 .notification-badge{display:inline-flex;align-items:center;justify-content:center;min-width:21px;min-height:21px;padding:2px 5px;border-radius:20px;background:#FBE4A3;color:#472F00;font-size:11px;font-weight:800;font-variant-numeric:tabular-nums}
@@ -254,6 +256,7 @@ button.is-loading{display:inline-flex;align-items:center;justify-content:center;
 .ticket-card h3,.ticket-card p,.folio,.stat-label,.stat-note{overflow-wrap:anywhere}
 input,select,textarea{max-width:100%}
 @media(max-width:1100px){.topbar{flex-wrap:wrap;gap:12px}.user-box{margin-left:auto}.notification-toolbar{flex-wrap:wrap}.notification-toolbar>.notification-actions{max-width:100%}}
+@media(min-width:641px) and (max-width:900px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:640px){
  .topbar{position:relative;gap:12px}.user-box{display:flex;justify-content:flex-start;gap:8px;width:100%;margin:0;padding:10px;border-radius:12px}.user-box .user-name{flex:1 1 calc(100% - 56px)}
  .topbar .quiet{min-height:44px;padding:10px 12px}.notification-button{flex:1 1 100%}.notification-button span:first-of-type{display:inline}
