@@ -232,7 +232,7 @@ button.is-loading{display:inline-flex;align-items:center;justify-content:center;
 @media(prefers-reduced-motion:reduce){.loading-ring,.skeleton-card i,button.is-loading:before,.ticket-card,.report-panel{animation:none!important}}
 
 /* Centro de notificaciones y adaptación a pantallas pequeñas. */
-body{min-width:0}
+html,body{min-width:0}
 body:has(.modal-backdrop){overflow:hidden}
 .notification-button{display:inline-flex;align-items:center;justify-content:center;gap:7px}
 .notification-button svg{width:18px;height:18px;flex:none}
