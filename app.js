@@ -23,6 +23,28 @@ const coverageText = x => Array.isArray(x)&&x.length ? x.join(" · ") : "Cobertu
 const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 const fmtDate = (v) => v ? new Date(v).toLocaleString("es-MX", { dateStyle:"medium", timeStyle:"short" }) : "Sin programar";
 const money = (v) => new Intl.NumberFormat("es-MX", { style:"currency", currency:"MXN" }).format(Number(v || 0));
+function loadingMarkup(message,skeleton=false){
+  return '<div class="loading-state" role="status" aria-live="polite"><span class="loading-ring" aria-hidden="true"></span><strong>'+esc(message)+'</strong><span>Un momento, por favor.</span></div>'+(skeleton?'<div class="loading-skeletons" aria-hidden="true">'+Array.from({length:3},()=>'<div class="skeleton-card"><i></i><i></i><i></i></div>').join('')+'</div>':'');
+}
+function errorPanel(err,{retry='retry-boot',id='',session=false}={}){
+  const missing=err.status===404,forbidden=err.status===403;
+  const title=missing?'No encontramos lo que buscas':forbidden?'No tienes acceso a esta sección':'No pudimos cargar la información';
+  const message=missing?'El enlace no existe o el registro ya no está disponible.':forbidden?'Tu cuenta no tiene permiso para consultar este contenido.':(err.message||'El servicio no está disponible en este momento.');
+  return '<section class="feedback-panel" role="alert"><div class="feedback-code" aria-hidden="true">'+(missing?'404':forbidden?'403':'!')+'</div><div class="eyebrow">FieldConnect Group</div><h1>'+title+'</h1><p>'+esc(message)+'</p>'+(session?'<p>Tu sesión se conserva. Puedes volver a intentar.</p>':'')+'<div class="feedback-actions">'+(!missing&&!forbidden?'<button class="primary" data-act="'+esc(retry)+'" data-id="'+esc(id)+'">Reintentar</button>':'')+'<button class="'+(missing||forbidden?'primary':'secondary')+'" data-act="return-panel">Volver al panel</button></div></section>';
+}
+let activeRequests=0,detailRequest=0,lastTicketOptions={};
+function networkActivity(delta){
+  activeRequests=Math.max(0,activeRequests+delta);
+  if(typeof document.createElement!=='function')return;
+  let indicator=document.getElementById('network-activity');
+  if(!indicator){indicator=document.createElement('div');indicator.id='network-activity';indicator.className='network-activity';indicator.setAttribute('role','status');indicator.setAttribute('aria-live','polite');indicator.innerHTML='<span class="loading-ring" aria-hidden="true"></span>Procesando solicitud…';document.body.appendChild(indicator);}
+  indicator.hidden=activeRequests===0;
+}
+function busyButton(button){
+  if(!button)return ()=>{};
+  const disabled=button.disabled;button.disabled=true;button.classList.add('is-loading');button.setAttribute('aria-busy','true');
+  return ()=>{button.classList.remove('is-loading');button.removeAttribute('aria-busy');button.disabled=disabled;};
+}
 
 function toast(message, bad) {
   const el = document.createElement("div");
@@ -32,13 +54,15 @@ function toast(message, bad) {
   window.setTimeout(() => el.remove(), 3500);
 }
 async function api(url, options) {
+  networkActivity(1);
+  try{
   options = options || {};
   const headers = Object.assign({ "Content-Type":"application/json" }, options.headers || {});
   if (state.token) headers.Authorization = "Bearer " + state.token;
   const token=state.token;
   let response;
   try{response=await fetch((window.FIELDCONNECT_CONFIG?.apiBase || "") + url, Object.assign({signal:AbortSignal.timeout(45000)}, options, { headers:headers }));}
-  catch{throw new Error('No se pudo conectar. Revisa tu conexión e intenta nuevamente.');}
+  catch{throw Object.assign(new Error('No se pudo conectar. Revisa tu conexión e intenta nuevamente.'),{status:0});}
   const data = await response.json().catch(() => ({}));
   if (response.status === 401 && url !== "/api/auth/login") {
     if(state.token===token)logout(false);
@@ -46,6 +70,7 @@ async function api(url, options) {
   }
   if (!response.ok) throw Object.assign(new Error(data.error || "No se pudo completar la operación."),{status:response.status});
   return data;
+  }finally{networkActivity(-1);}
 }
 function loginView(error) {
  app.innerHTML=`<main class="login-page"><section class="login-story"><div class="login-brand"><img class="official-logo" src="./assets/fieldconnect-logo-clean.png" alt="FieldConnect Group"><span>FieldConnect<br><small>GROUP</small></span></div><div class="story-copy"><div class="eyebrow">Operaciones de ingeniería de campo</div><h1>Tu operación.<br><span>En conexión.</span></h1><p>Personas, servicios y resultados en un solo centro de control.</p><div class="story-flow"><span>Coordina</span><span>Supervisa</span><span>Resuelve</span></div></div><p class="story-footer">Conectando tecnología en todas partes.</p></section><section class="login-side"><form id="login-form" class="panel login-panel"><div class="eyebrow">Bienvenido a FieldConnect</div><h2>Centro de operaciones</h2><p class="login-description">Inicia sesión con tu cuenta de Administrador o Directivo.</p><label>Correo electrónico<input type="email" name="email" autocomplete="username" required placeholder="usuario@empresa.com"></label><label>Contraseña<input type="password" name="password" autocomplete="current-password" required></label><button class="primary" type="submit">Entrar a la plataforma <span aria-hidden="true">→</span></button><p id="login-error" class="error" role="alert">${esc(error||'')}</p><p class="login-note">Acceso autorizado · FieldConnect Group</p></form></section></main>`;
@@ -75,13 +100,14 @@ async function loadTickets({page=state.page,pageSize=state.pageSize}={}) {
 }
 async function boot() {
   if (!state.token) return loginView();
+  app.innerHTML='<main class="login-shell">'+loadingMarkup('Conectando con tu operación',true)+'</main>';
   try {
     const me = await api("/api/auth/me");
     state.user = me.user;
     if(await loadTickets())renderDashboard();
   } catch (err) {
     if(err.status===401||!state.token)return;
-    app.innerHTML='<main class="login-shell"><section class="panel"><h1>No pudimos cargar la plataforma</h1><p role="alert">'+esc(err.message)+'</p><p>Tu sesión se conserva. Puedes volver a intentar.</p><div class="toolbar"><button class="primary" data-act="retry-boot">Reintentar</button><button class="quiet" id="logout">Cerrar sesión</button></div></section></main>';
+    app.innerHTML='<main class="login-shell">'+errorPanel(err,{session:true})+'</main>';
   }
 }
 function pill(value, isLogistics) {
@@ -136,8 +162,12 @@ function ticketPagination(){
   return '<nav class="ticket-pagination" aria-label="Paginación de tickets"><p role="status" aria-live="polite">Mostrando '+first+'–'+last+' de '+p.total+' tickets · Página '+p.page+' de '+p.total_pages+'</p><div class="pagination-actions">'+button(1,'Primera',p.page===1)+button(p.page-1,'Anterior',p.page===1)+button(p.page+1,'Siguiente',p.page===p.total_pages)+button(p.total_pages,'Última',p.page===p.total_pages)+'</div><label>Tickets por página<select id="ticket-page-size">'+[10,25,50,100].map(n=>'<option value="'+n+'"'+(n===state.pageSize?' selected':'')+'>'+n+'</option>').join('')+'</select></label></nav>';
 }
 async function refresh(options={}) {
+  lastTicketOptions=options;
+  const request=state.ticketsRequest+1,list=document.querySelector('.ticket-list');
+  if(list){list.setAttribute('aria-busy','true');list.innerHTML=loadingMarkup('Actualizando tickets',true);}
   try { if(await loadTickets(options))renderDashboard(); }
-  catch (err) { toast(err.message, true); }
+  catch (err) {if(err.status===401||request!==state.ticketsRequest)return;if(list?.isConnected)list.innerHTML=errorPanel(err,{retry:'retry-tickets'})+state.tickets.map(card).join('');else toast(err.message,true);}
+  finally{if(request===state.ticketsRequest&&list?.isConnected)list.removeAttribute('aria-busy');}
 }
 function showModal(title, html) {
   const old = document.getElementById("modal-backdrop");
@@ -176,10 +206,12 @@ async function createTicketModal() {
     '<div class="form-actions"><button type="button" class="quiet" data-act="close-modal">Cancelar</button><button class="primary" type="submit">Crear ticket</button></div></form>');
 }
 async function openDetail(id) {
+  const request=++detailRequest,modal=showModal('Detalle del ticket',loadingMarkup('Cargando ticket'));
   try {
     const d = await api("/api/tickets/" + encodeURIComponent(id));
+    if(request!==detailRequest||!modal.isConnected)return;
     renderDetail(d);
-  } catch (err) { toast(err.message, true); }
+  } catch (err) {if(err.status!==401&&request===detailRequest&&modal.isConnected)showModal(err.status===404?'Ticket no encontrado':'No se pudo abrir el ticket',errorPanel(err,{retry:'retry-detail',id}));}
 }
 function renderDetail(d) {
   const t = d.ticket;
@@ -284,6 +316,9 @@ document.addEventListener("submit", async (e) => {
   const form = e.target;
   if (!form || !form.id) return;
   e.preventDefault();
+  const managed=['login-form','ticket-form','coverage-form','satisfaction-form','password-form','employee-form','company-form','checklist-form','note-form','result-form'].includes(form.id);
+  const done=managed?busyButton(form.querySelector('button[type="submit"],button:not([type])')):()=>{};
+  try{
   if (form.id === "login-form") {
     const data = formObject(form);
     try {
@@ -364,6 +399,7 @@ document.addEventListener("submit", async (e) => {
       if (error) error.textContent = err.message;
     }
   }
+  }finally{done();}
 });
 
 document.addEventListener("click", async (e) => {
@@ -374,6 +410,10 @@ document.addEventListener("click", async (e) => {
   if (button.id === "refresh") return refresh();
   const act = button.dataset.act;
   const id = button.dataset.id;
+  if(act==='return-panel'){document.getElementById('modal-backdrop')?.remove();state.view='services';return boot();}
+  if(act==='retry-detail')return openDetail(id);
+  if(act==='retry-tickets')return refresh(lastTicketOptions);
+  if(act==='retry-analytics')return document.getElementById('analytics-form')?.requestSubmit();
   if(act==='ticket-page')return refresh({page:Number(button.dataset.page)});
   if(act==='retry-boot')return boot();
   if(act==='services'||act==='analytics'||(act==='personnel'&&state.user?.role==='director')){state.view=act;state.analyticsRequest++;renderDashboard();return;}
@@ -441,7 +481,7 @@ let personnelRows=[], personnelQuery='', personnelKind='', personnelStatus='';
 async function showPersonnel(){
   if(state.user?.role!=='director')return;
   const main=document.getElementById('workspace-main');
-  main.innerHTML='<p role="status">Cargando empleados y accesos…</p>';
+  main.innerHTML=loadingMarkup('Cargando empleados y accesos',true);
   try{
     const [accounts,catalogs]=await Promise.all([api('/api/personnel'),api('/api/catalogs')]);
     if(state.view!=='personnel'||state.user?.role!=='director')return;
@@ -450,7 +490,7 @@ async function showPersonnel(){
     main.innerHTML='<div class="heading-row"><div><div class="eyebrow">Control directivo</div><h1>Empleados y accesos</h1><p>Administra cuentas, ingenieros de apoyo y personal IDC.</p></div><button class="primary" data-act="person-new">＋ Agregar persona</button></div><p class="coverage-hint">Las cuentas de administrador y directivo tienen acceso a la plataforma. Los ingenieros e IDC forman parte del directorio operativo. Eliminar realiza una baja y conserva los tickets.</p><div class="toolbar"><label>Buscar<input type="search" id="person-search" placeholder="Nombre, correo o teléfono" value="'+esc(personnelQuery)+'"></label><label>Perfil<select id="person-kind"><option value="">Todos los perfiles</option>'+Object.entries({...ROLE,logistics:'Ingeniero de apoyo',idc:'IDC'}).map(([k,v])=>'<option value="'+k+'"'+(personnelKind===k?' selected':'')+'>'+v+'</option>').join('')+'</select></label><label>Estado<select id="person-status"><option value="">Todos</option><option value="active"'+(personnelStatus==='active'?' selected':'')+'>Activos</option><option value="inactive"'+(personnelStatus==='inactive'?' selected':'')+'>Dados de baja</option></select></label><button class="secondary" data-act="person-refresh">Actualizar</button></div><p id="person-count" role="status"></p><div id="person-list"></div>';
     document.querySelector('#workspace-main .heading-row').insertAdjacentHTML('beforeend','<button class="secondary" data-act="person-audit">Bitácora de personal</button>');
     renderPersonnelRows();
-  }catch(err){if(state.view==='personnel'&&state.user){main.innerHTML='<p class="error" role="alert">'+esc(err.message)+'</p><button class="secondary" data-act="person-refresh">Reintentar</button>';}}
+  }catch(err){if(state.view==='personnel'&&state.user){main.innerHTML=errorPanel(err,{retry:'person-refresh'});}}
 }
 function renderPersonnelRows(){
   const rows=personnelRows.filter(x=>(!personnelKind||x.type===personnelKind)&&(!personnelStatus||x.active===(personnelStatus==='active'))&&[x.name,x.email,x.phone].join(' ').toLocaleLowerCase('es').includes(personnelQuery.toLocaleLowerCase('es')));
@@ -568,13 +608,13 @@ document.addEventListener('submit',async e=>{
   const form=e.target;if(form.id!=='evidence-upload-form')return;e.preventDefault();
   const file=form.elements.file.files[0],error=form.querySelector('#upload-error'),status=form.querySelector('#upload-status'),button=form.querySelector('[type="submit"]');
   const ticketId=document.getElementById('modal-backdrop').dataset.ticketId;
-  button.disabled=true;status.textContent=' Subiendo archivo…';error.textContent='';
+  button.disabled=true;button.classList.add('is-loading');button.setAttribute('aria-busy','true');status.textContent=' Subiendo archivo…';error.textContent='';
   try{
     const data=await readEvidenceFile(file);
     const result=await api('/api/tickets/'+encodeURIComponent(ticketId)+'/evidence/upload',{method:'POST',body:JSON.stringify({label:form.elements.label.value,filename:file.name,mime_type:file.type,data:data.split(',')[1]})});
     toast(result.message);await openDetail(ticketId);
   }catch(err){error.textContent=err.message;}
-  finally{button.disabled=!form.elements.file.files.length;status.textContent='';}
+  finally{button.disabled=!form.elements.file.files.length;button.classList.remove('is-loading');button.removeAttribute('aria-busy');status.textContent='';}
 });
 document.addEventListener('click',async e=>{
   const button=e.target.closest('button[data-act="preview-evidence"]');if(!button)return;

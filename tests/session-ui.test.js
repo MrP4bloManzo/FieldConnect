@@ -20,6 +20,22 @@ test('only an authentication failure clears a saved session',async()=>{
   const {ctx,app,store}=browser(async()=>({status:401,ok:false,json:async()=>({error:'Expirada'})}));
   await vm.runInContext('boot()',ctx);assert.equal(store.has('fc_token'),false);assert.match(app.innerHTML,/login-form/);
 });
+test('not-found and service failures get different recovery screens without clearing sessions',async()=>{
+  for(const status of [404,403,503]){
+    const {ctx,app,store}=browser(async()=>({status,ok:false,json:async()=>({error:'Servicio temporalmente no disponible'})}));
+    await vm.runInContext('boot()',ctx);assert.equal(store.get('fc_token'),'saved-session');
+    if(status===404){assert.match(app.innerHTML,/404/);assert.match(app.innerHTML,/No encontramos/);assert.ok(!app.innerHTML.includes('Reintentar'));}
+    else if(status===403){assert.match(app.innerHTML,/No tienes acceso/);assert.ok(!app.innerHTML.includes('Reintentar'));}
+    else{assert.match(app.innerHTML,/Reintentar/);assert.ok(!app.innerHTML.includes('feedback-code" aria-hidden="true">404'));}
+    assert.match(app.innerHTML,/Volver al panel/);
+  }
+});
+test('a pending boot shows an accessible loading state until the request settles',async()=>{
+  let resolve;
+  const {ctx,app}=browser(()=>new Promise(r=>{resolve=r;}));
+  const pending=vm.runInContext('boot()',ctx);assert.match(app.innerHTML,/role="status"/);assert.match(app.innerHTML,/Conectando con tu operación/);
+  resolve({status:503,ok:false,json:async()=>({error:'Temporal'})});await pending;assert.match(app.innerHTML,/Reintentar/);
+});
 test('ticket loading failure after valid authentication keeps the session',async()=>{
   let calls=0;
   const {ctx,app,store}=browser(async()=>++calls===1?{status:200,ok:true,json:async()=>({user:{name:'Directivo',role:'director'}})}:{status:500,ok:false,json:async()=>({error:'Error temporal'})});

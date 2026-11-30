@@ -50,6 +50,8 @@ La satisfacción se registra al cerrar o después en el detalle del ticket: sati
 
 ## Desarrollo y despliegue
 
+La interfaz muestra indicadores animados durante solicitudes, tarjetas de carga y botones de guardado ocupados. Respeta la preferencia de movimiento reducido. Los fallos de red o servicio conservan la sesión y ofrecen reintento; los registros ausentes muestran un estado 404 dentro del detalle. `public/404.html` es la página de enlaces inexistentes de GitHub Pages y se copia también a la raíz y a `dist/`. El servidor Express la devuelve con HTTP 404 para rutas web desconocidas y conserva respuestas JSON 404 para la API.
+
 Consulta [la guía de Supabase y GitHub Pages](docs/SUPABASE.md).
 
 - `npm ci`: instala dependencias.

@@ -12,7 +12,7 @@ async function showAnalytics() {
       <label>Agrupar tendencia<select name="group"><option value="">Automático</option>${[['day','Por día'],['week','Por semana'],['month','Por mes']].map(([k,v])=>`<option value="${k}"${q.group===k?' selected':''}>${v}</option>`).join('')}</select></label>
       <button class="primary" type="submit">Aplicar periodo</button><button class="primary" type="button" data-act="analytics-pdf" id="analytics-pdf" disabled>Generar reporte PDF</button><button class="secondary" type="button" data-act="analytics-csv" id="analytics-export" disabled>Descargar CSV</button>
       <p class="error span-full" id="analytics-error" role="alert"></p>
-    </form><p class="report-period" id="analytics-period-caption" role="status">Consultando el periodo…</p><div id="analytics-content" aria-live="polite"><div class="empty">Cargando indicadores…</div></div>`;
+    </form><p class="report-period" id="analytics-period-caption" role="status">Consultando el periodo…</p><div id="analytics-content" aria-live="polite"></div>`;
   await loadAnalytics(q);
 }
 async function loadAnalytics(query) {
@@ -20,6 +20,7 @@ async function loadAnalytics(query) {
   const error=document.getElementById('analytics-error');if(error)error.textContent='';
   const exportButtons=['analytics-export','analytics-pdf'].map(id=>document.getElementById(id)).filter(Boolean);exportButtons.forEach(button=>button.disabled=true);
   const submit=document.querySelector('#analytics-form button[type="submit"]');if(submit)submit.disabled=true;
+  const content=document.getElementById('analytics-content');if(content){content.setAttribute('aria-busy','true');content.innerHTML=loadingMarkup('Preparando indicadores y reportes',true);}
   try {
     const params=new URLSearchParams(Object.entries(query).filter(([,v])=>v));
     const d=await api('/api/analytics?'+params);
@@ -33,9 +34,9 @@ async function loadAnalytics(query) {
     if(state.view!=='analytics'||request!==state.analyticsRequest)return;
     state.analyticsData=null;
     if(error)error.textContent=err.message;
-    const content=document.getElementById('analytics-content');if(content)content.innerHTML='<div class="empty">No se pudo cargar el reporte. Revisa las fechas y vuelve a aplicar el periodo.</div>';
+    if(content)content.innerHTML=errorPanel(err,{retry:'retry-analytics'});
     const caption=document.getElementById('analytics-period-caption');if(caption)caption.textContent='Reporte sin actualizar';
-  }finally{if(submit?.isConnected&&request===state.analyticsRequest)submit.disabled=false;}
+  }finally{if(request===state.analyticsRequest){if(submit?.isConnected)submit.disabled=false;if(content?.isConnected)content.removeAttribute('aria-busy');}}
 }
 
 let pdfAssetsPromise=null,pdfSnapshot=null;
@@ -61,13 +62,13 @@ document.addEventListener('submit',async e=>{
   try{
     const options=FieldConnectPDF.normalizeOptions({...formObject(form),sections:new FormData(form).getAll('sections')});
     if(!snapshot||snapshot.token!==state.token||!state.user)throw new Error('Inicia sesión nuevamente para generar el reporte.');
-    button.disabled=true;button.textContent='Generando PDF…';
+    button.disabled=true;button.classList.add('is-loading');button.setAttribute('aria-busy','true');button.textContent='Generando PDF…';
     const assets=await reportAssets();if(snapshot.token!==state.token||!state.user)throw new Error('La sesión cambió. Vuelve a generar el reporte.');
     const doc=FieldConnectPDF.buildReport({jsPDF:window.jspdf.jsPDF,autoTable:(pdf,settings)=>pdf.autoTable(settings),data:snapshot.data,options,assets,generatedBy:snapshot.generatedBy});
     doc.save('FieldConnect-Reporte-'+snapshot.data.period.from+'-'+snapshot.data.period.to+'.pdf');
     toast('Reporte PDF generado.');document.getElementById('modal-backdrop')?.remove();pdfSnapshot=null;
   }catch(err){error.textContent=err.message;}
-  finally{button.disabled=false;button.textContent='Descargar PDF';}
+  finally{button.disabled=false;button.classList.remove('is-loading');button.removeAttribute('aria-busy');button.textContent='Descargar PDF';}
 });
 function distributionChart(title,subtitle,rows,labelMap={}) {
   const max=Math.max(1,...rows.map(x=>Number(x.total)));

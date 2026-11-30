@@ -89,6 +89,10 @@ test('migration, catalogs, tracking and the two authorized logins',async t=>{
   };
   try {
     let admin,director;
+    await t.test('unknown web paths serve the branded 404 while unknown API paths return JSON',async()=>{
+      const page=await fetch(origin+'/ruta-que-no-existe/prueba');assert.equal(page.status,404);assert.match(await page.text(),/Esta página no existe/);
+      const missing=await api('/api/no-existe');assert.equal(missing.status,404);assert.equal(missing.error,'Ruta no encontrada.');
+    });
     await t.test('only admin/director can log in; stale legacy tokens are rejected',async()=>{
       admin=await api('/api/auth/login','POST',{email:'admin@example.com',password});assert.equal(admin.status,200);
       director=await api('/api/auth/login','POST',{email:'director@example.com',password});assert.equal(director.status,200);
