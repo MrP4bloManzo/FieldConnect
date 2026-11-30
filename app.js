@@ -17,6 +17,8 @@ const canManage = () => ["admin","director"].includes(state.user?.role);
 const hasPermission = key => state.user?.permissions?.includes(key)===true;
 const PRIORITY = { low:"Baja", normal:"Normal", high:"Alta", urgent:"Urgente" };
 const SATISFACTION = { satisfied:"Satisfecho", neutral:"Neutral", unsatisfied:"Insatisfecho" };
+const TICKET_EVENTS = {ticket_created:'Ticket creado',ticket_released:'Coordinación completada',status_changed:'Estado actualizado',checklist_updated:'Lista de verificación actualizada',note_added:'Nota agregada',evidence_added:'Evidencia agregada',evidence_uploaded:'Archivo de evidencia cargado',satisfaction_updated:'Evaluación de satisfacción actualizada'};
+const ticketEventLabel = type => Object.hasOwn(TICKET_EVENTS,type)?TICKET_EVENTS[type]:'Movimiento registrado';
 const coverageText = x => Array.isArray(x)&&x.length ? x.join(" · ") : "Cobertura por definir";
 const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 const fmtDate = (v) => v ? new Date(v).toLocaleString("es-MX", { dateStyle:"medium", timeStyle:"short" }) : "Sin programar";
@@ -212,9 +214,7 @@ function renderDetail(d) {
     if (t.status === "assigned") html += '<button class="primary" data-act="start" data-id="' + t.id + '">Iniciar ejecución</button>';
     if (["assigned","in_progress"].includes(t.status)) html += '<button class="secondary" data-act="hold" data-id="' + t.id + '">Reportar bloqueo / espera</button>';
     if (t.status === "on_hold") html += '<button class="primary" data-act="resume" data-id="' + t.id + '">Reanudar ejecución</button>';
-    html += '</div><form id="evidence-form" class="form-grid"><label>Nombre de evidencia<input name="label" required></label>' +
-      '<label>URL de evidencia<input type="url" name="url" placeholder="https://…" required></label><div class="span-2"><button class="secondary" type="submit">Agregar evidencia por URL</button></div></form>' +
-      '<form id="evidence-upload-form" class="form-grid"><label>Nombre de evidencia<input name="label" required maxlength="200"></label><label>Foto o documento PDF<input type="file" name="file" accept="image/jpeg,image/png,image/webp,application/pdf" required><small>JPG, PNG, WebP o PDF · máximo 5 MB · almacenamiento privado</small></label><div id="upload-local-preview" class="span-2"></div><p class="error span-2" id="upload-error" role="alert"></p><div class="span-2"><button class="secondary" type="submit">Subir archivo</button><span id="upload-status" role="status"></span></div></form>'+
+    html += '</div>'+evidenceUploadForm()+
       '<div class="divider"></div><form id="result-form"><label>Resultado del servicio<textarea name="result" required>' + esc(t.result || "") +
       '</textarea></label>'+satisfactionFields(t.satisfaction,t.satisfaction_notes,'satisfaction_notes')+'<button class="primary" type="submit">Finalizar servicio</button><p class="tiny">El cierre exige los seis puntos del checklist, resultado escrito y al menos una evidencia. Puedes registrar la satisfacción después.</p><p class="error" id="close-error"></p></form></div>';
   }
@@ -227,13 +227,16 @@ function renderDetail(d) {
     '</div></div><div class="detail-section"><h3 class="section-title">Notas e incidencias</h3><div class="timeline">' +
     (d.notes.length ? d.notes.map((x) => '<div class="timeline-item"><strong>' + esc(x.author_name || "Usuario") + ' · ' + esc(x.note_type) + '</strong><p>' + esc(x.body) + '</p><p>' + esc(fmtDate(x.created_at)) + '</p></div>').join("") : '<p class="muted">Sin notas ni incidencias.</p>') +
     '</div></div><div class="detail-section"><h3 class="section-title">Historial de auditoría</h3><div class="timeline">' +
-    (d.events.length ? d.events.map((x) => '<div class="timeline-item"><strong>' + esc(String(x.event_type).replace(/_/g, " ")) + '</strong><p>' + esc(x.actor_name || "Sistema") + ' · ' + esc(fmtDate(x.created_at)) + '</p></div>').join("") : '<p class="muted">Sin movimientos registrados.</p>') +
+    (d.events.length ? d.events.map((x) => '<div class="timeline-item"><strong>' + esc(ticketEventLabel(x.event_type)) + '</strong><p>' + esc(x.actor_name || "Sistema") + ' · ' + esc(fmtDate(x.created_at)) + '</p></div>').join("") : '<p class="muted">Sin movimientos registrados.</p>') +
     '</div></div>';
   const modal = showModal(t.folio, html);
   modal.dataset.ticketId = t.id;
 }
 function detailItem(label, value) {
   return '<div class="detail-item"><small>' + esc(label) + '</small><strong>' + esc(value == null ? "" : value) + '</strong></div>';
+}
+function evidenceUploadForm(){
+  return '<form id="evidence-upload-form" class="evidence-upload-panel"><div class="evidence-upload-heading"><div><h3>Adjuntar evidencia</h3><p>Agrega una foto o un documento del servicio.</p></div><span class="pill green">Archivo privado</span></div><label>Nombre de la evidencia<input name="label" required maxlength="200" placeholder="Ej. Validación del equipo instalado"></label><label class="evidence-picker"><input class="evidence-file-input" type="file" name="file" aria-label="Seleccionar foto o PDF" aria-describedby="evidence-file-help" accept="image/jpeg,image/png,image/webp,application/pdf" required><span class="evidence-picker-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 16V4m-4 4 4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg></span><span><strong id="evidence-picker-title">Seleccionar foto o PDF</strong><small>Busca el archivo en tu dispositivo</small></span></label><p class="evidence-file-help" id="evidence-file-help">JPG, PNG, WebP o PDF · Hasta 5 MB · Almacenamiento privado</p><div class="evidence-file-card" id="evidence-selected-file" hidden><div><strong id="evidence-selected-name"></strong><span id="evidence-selected-info"></span></div><button type="button" class="quiet" data-act="clear-evidence-file">Quitar archivo</button></div><div id="upload-local-preview"></div><p class="error" id="upload-error" role="alert"></p><div class="evidence-upload-actions"><span id="upload-status" role="status" aria-live="polite"></span><button class="primary" type="submit" disabled>Subir evidencia</button></div></form>';
 }
 function stateCheckboxes(states,selected=[]) {
  return '<div class="state-checkboxes">'+states.map(x=>'<label><input type="checkbox" name="coverage_states" value="'+esc(x.name)+'"'+(selected.includes(x.name)?' checked':'')+'>'+esc(x.name)+'</label>').join('')+'</div>';
@@ -334,14 +337,6 @@ document.addEventListener("submit", async (e) => {
     const checklist = CHECKLIST.map((_, i) => !!form.querySelector('[name="check-' + i + '"]').checked);
     try {
       const result = await api("/api/tickets/" + encodeURIComponent(id) + "/checklist", { method:"PUT", body:JSON.stringify({ checklist:checklist }) });
-      toast(result.message);
-      await openDetail(id);
-    } catch (err) { toast(err.message, true); }
-  } else if (form.id === "evidence-form") {
-    const modal = document.getElementById("modal-backdrop");
-    const id = modal && modal.dataset.ticketId;
-    try {
-      const result = await api("/api/tickets/" + encodeURIComponent(id) + "/evidence", { method:"POST", body:JSON.stringify(formObject(form)) });
       toast(result.message);
       await openDetail(id);
     } catch (err) { toast(err.message, true); }
@@ -541,15 +536,33 @@ function readEvidenceFile(file){
   if(!file||file.size===0||file.size>5*1024*1024||!['image/jpeg','image/png','image/webp','application/pdf'].includes(file.type))return Promise.reject(new Error('Selecciona una foto JPG, PNG, WebP o PDF de hasta 5 MB.'));
   return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('No se pudo leer el archivo.'));reader.readAsDataURL(file);});
 }
+function clearEvidenceSelection(form){
+  form.elements.file.value='';
+  form.querySelector('#upload-local-preview').replaceChildren();
+  form.querySelector('#evidence-selected-file').hidden=true;
+  form.querySelector('#evidence-picker-title').textContent='Seleccionar foto o PDF';
+  form.querySelector('[type="submit"]').disabled=true;
+}
+document.addEventListener('click',e=>{
+  const button=e.target.closest('button[data-act="clear-evidence-file"]');if(!button)return;
+  clearEvidenceSelection(button.form);button.form.querySelector('#upload-error').textContent='';button.form.elements.file.focus();
+});
 document.addEventListener('change',async e=>{
   if(e.target.name!=='file'||e.target.form?.id!=='evidence-upload-form')return;
   const file=e.target.files[0],preview=document.getElementById('upload-local-preview'),error=document.getElementById('upload-error');
-  preview.replaceChildren();error.textContent='';if(!file)return;
+  const form=e.target.form;
+  preview.replaceChildren();error.textContent='';form.querySelector('#evidence-selected-file').hidden=true;form.querySelector('[type="submit"]').disabled=true;
+  if(!file){clearEvidenceSelection(form);return;}
   try{
     const data=await readEvidenceFile(file);if(!preview.isConnected||e.target.files[0]!==file)return;
+    form.querySelector('#evidence-selected-file').hidden=false;
+    form.querySelector('#evidence-selected-name').textContent=file.name;
+    form.querySelector('#evidence-selected-info').textContent=(file.type==='application/pdf'?'Documento PDF':'Fotografía')+' · '+(file.size>=1048576?(file.size/1048576).toFixed(1)+' MB':Math.max(1,Math.ceil(file.size/1024))+' KB');
+    form.querySelector('#evidence-picker-title').textContent='Cambiar foto o PDF';
+    form.querySelector('[type="submit"]').disabled=false;
     if(file.type.startsWith('image/')){const img=document.createElement('img');img.src=data;img.alt='Vista previa de '+file.name;img.className='evidence-image';preview.appendChild(img);}
     else preview.textContent='PDF seleccionado: '+file.name+' · '+Math.ceil(file.size/1024)+' KB. Podrás abrir la vista previa después de subirlo.';
-  }catch(err){error.textContent=err.message;}
+  }catch(err){if(e.target.files[0]!==file)return;clearEvidenceSelection(form);error.textContent=err.message;}
 });
 document.addEventListener('submit',async e=>{
   const form=e.target;if(form.id!=='evidence-upload-form')return;e.preventDefault();
@@ -561,7 +574,7 @@ document.addEventListener('submit',async e=>{
     const result=await api('/api/tickets/'+encodeURIComponent(ticketId)+'/evidence/upload',{method:'POST',body:JSON.stringify({label:form.elements.label.value,filename:file.name,mime_type:file.type,data:data.split(',')[1]})});
     toast(result.message);await openDetail(ticketId);
   }catch(err){error.textContent=err.message;}
-  finally{button.disabled=false;status.textContent='';}
+  finally{button.disabled=!form.elements.file.files.length;status.textContent='';}
 });
 document.addEventListener('click',async e=>{
   const button=e.target.closest('button[data-act="preview-evidence"]');if(!button)return;
