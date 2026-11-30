@@ -1,7 +1,7 @@
 "use strict";
 
 const app = document.getElementById("app");
-const state = { token: localStorage.getItem("fc_token") || "", user: null, tickets: [], summary:null, pagination:{page:1,page_size:25,total:0,total_pages:1}, page:1, pageSize:25, ticketsRequest:0, filter: "", query: "", view:"services", catalogs:null, analyticsQuery:{period:"month"}, analyticsData:null, analyticsRequest:0 };
+const state = { token: localStorage.getItem("fc_token") || "", user: null, tickets: [], summary:null, pagination:{page:1,page_size:25,total:0,total_pages:1}, page:1, pageSize:25, ticketsRequest:0, filter: "", query: "", view:"services", catalogs:null, analyticsQuery:{period:"month"}, analyticsData:null, analyticsRequest:0, notifications:null, notificationsLoading:false, notificationsRequest:0, notificationsFilter:false, notificationsError:'', notificationsTimer:null, notificationsQueued:false };
 const CHECKLIST = [
   "Se verificó el alcance solicitado",
   "Se realizaron las actividades técnicas",
@@ -54,9 +54,11 @@ function toast(message, bad) {
   window.setTimeout(() => el.remove(), 3500);
 }
 async function api(url, options) {
-  networkActivity(1);
+  const background=options?.background===true;
+  if(!background)networkActivity(1);
   try{
   options = options || {};
+  const {background:unused,...requestOptions}=options;options=requestOptions;
   const headers = Object.assign({ "Content-Type":"application/json" }, options.headers || {});
   if (state.token) headers.Authorization = "Bearer " + state.token;
   const token=state.token;
@@ -69,8 +71,9 @@ async function api(url, options) {
     throw Object.assign(new Error(data.error || "La sesión expiró."),{status:401});
   }
   if (!response.ok) throw Object.assign(new Error(data.error || "No se pudo completar la operación."),{status:response.status});
+  if(options.method==='POST'&&/^\/api\/tickets(?:\/\d+\/status)?$/.test(url)&&typeof window.setTimeout==='function')window.setTimeout(()=>refreshNotifications({silent:true}),0);
   return data;
-  }finally{networkActivity(-1);}
+  }finally{if(!background)networkActivity(-1);}
 }
 function loginView(error) {
  app.innerHTML=`<main class="login-page"><section class="login-story"><div class="login-brand"><img class="official-logo" src="./assets/fieldconnect-logo-clean.png" alt="FieldConnect Group"><span>FieldConnect<br><small>GROUP</small></span></div><div class="story-copy"><div class="eyebrow">Operaciones de ingeniería de campo</div><h1>Tu operación.<br><span>En conexión.</span></h1><p>Personas, servicios y resultados en un solo centro de control.</p><div class="story-flow"><span>Coordina</span><span>Supervisa</span><span>Resuelve</span></div></div><p class="story-footer">Conectando tecnología en todas partes.</p></section><section class="login-side"><form id="login-form" class="panel login-panel"><div class="eyebrow">Bienvenido a FieldConnect</div><h2>Centro de operaciones</h2><p class="login-description">Inicia sesión con tu cuenta de Administrador o Directivo.</p><label>Correo electrónico<input type="email" name="email" autocomplete="username" required placeholder="usuario@empresa.com"></label><label>Contraseña<input type="password" name="password" autocomplete="current-password" required></label><button class="primary" type="submit">Entrar a la plataforma <span aria-hidden="true">→</span></button><p id="login-error" class="error" role="alert">${esc(error||'')}</p><p class="login-note">Acceso autorizado · FieldConnect Group</p></form></section></main>`;
@@ -80,6 +83,8 @@ function logout(showMessage) {
   state.view="services";state.analyticsData=null;state.analyticsRequest++;
   state.token = "";
   state.user = null;
+  if(state.notificationsTimer)window.clearInterval(state.notificationsTimer);
+  state.notificationsTimer=null;state.notifications=null;state.notificationsRequest++;state.notificationsLoading=false;state.notificationsError='';state.notificationsFilter=false;state.notificationsQueued=false;
   state.ticketsRequest++;state.tickets=[];state.summary=null;state.page=1;state.pageSize=25;state.filter='';state.query='';state.pagination={page:1,page_size:25,total:0,total_pages:1};
   localStorage.removeItem("fc_token");
   loginView();
@@ -104,7 +109,7 @@ async function boot() {
   try {
     const me = await api("/api/auth/me");
     state.user = me.user;
-    if(await loadTickets())renderDashboard();
+    if(await loadTickets()){renderDashboard();startNotifications();}
   } catch (err) {
     if(err.status===401||!state.token)return;
     app.innerHTML='<main class="login-shell">'+errorPanel(err,{session:true})+'</main>';
@@ -135,7 +140,7 @@ function renderDashboard() {
   const title = u.role === "admin" ? "Panel administrativo" : "Centro de control ejecutivo";
   app.innerHTML = '<div class="app-shell"><header class="topbar"><div class="brand"><img class="official-logo nav-logo" src="./assets/fieldconnect-logo-clean.png" alt="Logo oficial">FieldConnect <span>Group</span></div>' +
     '<div class="user-box"><div class="avatar">' + esc((u.name || "U").slice(0,1).toUpperCase()) + '</div><div><div class="user-name">' + esc(u.name) +
-    '</div><div class="role-tag">' + esc(ROLE[u.role]) + '</div></div><button class="quiet" data-act="password">Contraseña</button><button class="quiet" id="logout">Salir</button></div></header><main class="layout">' +
+    '</div><div class="role-tag">' + esc(ROLE[u.role]) + '</div></div>'+notificationButton()+'<button class="quiet" data-act="password">Contraseña</button><button class="quiet" id="logout">Salir</button></div></header><main class="layout">' +
     '<nav class="workspace-tabs" aria-label="Secciones"><button data-act="services" aria-pressed="'+(state.view==='services')+'">Tickets y operación</button><button data-act="analytics" aria-pressed="'+(state.view==='analytics')+'">Analítica y reportes</button></nav><div id="workspace-main">'+
     '<div class="heading-row"><div><div class="eyebrow">Centro de operaciones</div><h1>' + title + '</h1><p>' +
     (u.role === "admin" ? "Supervisa tickets, responsables y avance de los servicios." :
@@ -410,6 +415,10 @@ document.addEventListener("click", async (e) => {
   if (button.id === "refresh") return refresh();
   const act = button.dataset.act;
   const id = button.dataset.id;
+  if(act==='notifications')return openNotifications();
+  if(act==='notifications-refresh')return refreshNotifications();
+  if(act==='notifications-more')return refreshNotifications({append:true});
+  if(act==='notification-read'||act==='notification-ticket'||act==='notifications-read-all')return handleNotificationAction(button);
   if(act==='return-panel'){document.getElementById('modal-backdrop')?.remove();state.view='services';return boot();}
   if(act==='retry-detail')return openDetail(id);
   if(act==='retry-tickets')return refresh(lastTicketOptions);
@@ -627,3 +636,70 @@ document.addEventListener('click',async e=>{
   }catch(err){toast(err.message,true);}
   finally{button.disabled=false;}
 });
+
+function notificationButton(){
+ const n=state.notifications?.unread_count||0;
+ return '<button class="quiet notification-button" id="notification-button" data-act="notifications" aria-haspopup="dialog" aria-label="Notificaciones'+(n?', '+n+' sin leer':'')+'"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><span>Notificaciones</span><span class="notification-badge" id="notification-count"'+(!n?' hidden':'')+'>'+esc(n>99?'99+':n)+'</span></button>';
+}
+function updateNotificationBadge(){
+ const button=document.getElementById('notification-button'),badge=document.getElementById('notification-count'),n=state.notifications?.unread_count||0;
+ if(button)button.setAttribute('aria-label','Notificaciones'+(n?', '+n+' sin leer':'')+(state.notificationsError?', sin actualizar':''));
+ if(badge){badge.hidden=!n;badge.textContent=n>99?'99+':n;}
+}
+function startNotifications(){
+ if(typeof window.setInterval!=='function')return;
+ refreshNotifications({silent:true});
+ if(!state.notificationsTimer)state.notificationsTimer=window.setInterval(()=>{
+   if(state.user&&document.visibilityState!=='hidden'&&!document.getElementById('notification-center'))refreshNotifications({silent:true});
+ },60000);
+}
+async function openNotifications(){
+ showModal('Notificaciones','<div id="notification-center">'+loadingMarkup('Consultando notificaciones')+'</div>');
+ await refreshNotifications();
+}
+function renderNotifications(){
+ const center=document.getElementById('notification-center');if(!center)return;
+ const data=state.notifications;
+ if(!data){center.innerHTML=state.notificationsError?'<p class="error" role="alert">'+esc(state.notificationsError)+'</p><button class="secondary" data-act="notifications-refresh">Reintentar</button>':loadingMarkup('Consultando notificaciones');return;}
+ const items=data.notifications;
+ center.innerHTML='<div class="notification-toolbar"><div><strong>'+data.unread_count+' sin leer</strong><p>Por vencer: próximas 24 horas según la fecha programada. También se muestran programaciones vencidas.</p></div><div class="notification-actions"><button class="secondary" data-act="notifications-refresh">Actualizar</button><button class="secondary" data-act="notifications-read-all"'+(!data.unread_count||!data.latest_id?' disabled':'')+'>Marcar todas como leídas</button></div></div><label class="check-row notification-filter"><input type="checkbox" id="notification-unread-only"'+(state.notificationsFilter?' checked':'')+'>Mostrar solo sin leer</label>'+(state.notificationsError?'<p class="error" role="alert">'+esc(state.notificationsError)+'</p>':'')+'<div class="notification-list">'+(items.length?items.map(n=>'<article class="notification-item '+(!n.read_at?'is-unread ':'')+(n.overdue?'is-overdue':'')+'"><div class="notification-item-heading"><strong>'+esc(n.overdue?'Programación vencida':n.title)+'</strong><span class="pill '+(!n.read_at?'blue':'')+'">'+(n.read_at?'Leída':'Sin leer')+'</span></div><p>'+esc(n.message)+'</p>'+(n.kind==='due_soon'?'<p class="notification-deadline">Programado: '+esc(fmtDate(n.scheduled_for))+'</p>':'')+'<time datetime="'+esc(n.created_at)+'">'+esc(fmtDate(n.created_at))+'</time><div class="notification-actions"><button class="secondary" data-act="notification-ticket" data-id="'+esc(n.id)+'" data-ticket="'+esc(n.ticket_id)+'">Ver ticket</button>'+(!n.read_at?'<button class="quiet" data-act="notification-read" data-id="'+esc(n.id)+'">Marcar como leída</button>':'')+'</div></article>').join(''):'<div class="empty"><strong>'+(state.notificationsFilter?'No tienes notificaciones sin leer':'No hay notificaciones')+'</strong><p>Los nuevos tickets y cambios de estado aparecerán aquí.</p></div>')+'</div>'+(data.next_before?'<button class="secondary notification-more" data-act="notifications-more">Cargar más</button>':'');
+}
+async function refreshNotifications({silent=false,append=false,preserveList=false}={}){
+ if(!state.user||!state.token)return;
+ if(state.notificationsLoading){state.notificationsQueued={silent,append,preserveList};return;}
+ const token=state.token,request=++state.notificationsRequest,filter=state.notificationsFilter;
+ state.notificationsLoading=true;
+ const params=new URLSearchParams();if(state.notificationsFilter)params.set('unread','true');if(append&&state.notifications?.next_before)params.set('before',state.notifications.next_before);
+ try{
+   const data=await api('/api/notifications?'+params,{background:silent});
+   if(token!==state.token||request!==state.notificationsRequest||filter!==state.notificationsFilter)return;
+   if(preserveList&&state.notifications)state.notifications={...state.notifications,unread_count:data.unread_count,latest_id:data.latest_id};
+   else if(append&&state.notifications){const ids=new Set(state.notifications.notifications.map(n=>n.id));state.notifications={...data,notifications:[...state.notifications.notifications,...data.notifications.filter(n=>!ids.has(n.id))]};}
+   else state.notifications=data;
+   state.notificationsError='';updateNotificationBadge();renderNotifications();
+ }catch(err){if(token!==state.token||request!==state.notificationsRequest||err.status===401)return;state.notificationsError='No se pudieron actualizar las notificaciones. Intenta nuevamente.';updateNotificationBadge();if(!silent)renderNotifications();}
+ finally{
+   if(request===state.notificationsRequest){state.notificationsLoading=false;if(state.notificationsQueued){const queued=state.notificationsQueued;state.notificationsQueued=false;refreshNotifications(queued);}}
+ }
+}
+async function handleNotificationAction(button){
+ const action=button.dataset.act,id=button.dataset.id,done=busyButton(button),token=state.token;
+ try{
+   if(action==='notifications-read-all'){
+     const through_id=state.notifications?.latest_id;if(!through_id)return;
+     await api('/api/notifications/read-all',{method:'POST',body:JSON.stringify({through_id})});
+     if(token!==state.token)return;
+     state.notifications.notifications=state.notifications.notifications.map(n=>BigInt(n.id)<=BigInt(through_id)?{...n,read_at:n.read_at||new Date().toISOString()}:n);
+   }else{
+     await api('/api/notifications/'+encodeURIComponent(id)+'/read',{method:'PATCH',body:'{}'});
+     if(token!==state.token)return;
+     state.notifications.notifications=state.notifications.notifications.map(n=>n.id===id?{...n,read_at:n.read_at||new Date().toISOString()}:n);
+   }
+   if(state.notificationsFilter)state.notifications.notifications=state.notifications.notifications.filter(n=>!n.read_at);
+   if(action==='notification-ticket'){await openDetail(button.dataset.ticket);await refreshNotifications({silent:true,preserveList:true});}
+   else await refreshNotifications({silent:true,preserveList:true});
+ }catch(err){if(err.status!==401)toast(err.message,true);}
+ finally{done();}
+}
+document.addEventListener('change',e=>{if(e.target.id==='notification-unread-only'){state.notificationsFilter=e.target.checked;refreshNotifications();}});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&state.user&&!document.getElementById('notification-center'))refreshNotifications({silent:true});});

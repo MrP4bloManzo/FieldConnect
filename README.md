@@ -50,6 +50,10 @@ La satisfacción se registra al cerrar o después en el detalle del ticket: sati
 
 ## Desarrollo y despliegue
 
+El centro de **Notificaciones** avisa a las cuentas activas de Administración y Directivo cuando se crea un ticket o cambia de estado. Cada cuenta conserva su lectura individual y puede marcar una o todas como leídas, filtrar pendientes y abrir el ticket. Las notificaciones de eventos comienzan al desplegar esta versión. La bandeja tiene paginación independiente y su contador incluye todas las pendientes.
+
+Los avisos **por vencer** usan la fecha y hora programada del ticket: aparecen desde 24 horas antes y señalan también las programaciones vencidas de tickets abiertos. Se genera un solo aviso por cuenta y programación; al cerrar, cancelar o reprogramar el ticket se oculta el aviso anterior. Se revisan al abrir/actualizar la bandeja y cada 60 segundos mientras el panel esté visible. Son avisos dentro de la aplicación; no requieren permisos del navegador. La tabla privada `notifications` guarda el estado de lectura. La interfaz adapta navegación, formularios, tarjetas y bandeja a móvil, tableta y escritorio.
+
 La interfaz muestra indicadores animados durante solicitudes, tarjetas de carga y botones de guardado ocupados. Respeta la preferencia de movimiento reducido. Los fallos de red o servicio conservan la sesión y ofrecen reintento; los registros ausentes muestran un estado 404 dentro del detalle. `public/404.html` es la página de enlaces inexistentes de GitHub Pages y se copia también a la raíz y a `dist/`. El servidor Express la devuelve con HTTP 404 para rutas web desconocidas y conserva respuestas JSON 404 para la API.
 
 Consulta [la guía de Supabase y GitHub Pages](docs/SUPABASE.md).

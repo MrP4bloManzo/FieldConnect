@@ -61,3 +61,19 @@ test('a slow page response cannot overwrite the latest requested page or a signe
   const third=vm.runInContext('loadTickets({page:3})',ctx);vm.runInContext('logout(false)',ctx);pending[2](payload(3));await third;
   assert.equal(vm.runInContext('state.summary',ctx),null);assert.equal(vm.runInContext('state.tickets.length',ctx),0);
 });
+test('notification badge uses total unread count and notification content is escaped',async()=>{
+  const {ctx}=browser(async()=>({status:200,ok:true,json:async()=>({unread_count:125,latest_id:'150',next_before:'101',notifications:[{id:'150',ticket_id:'1',kind:'ticket_created',title:'Ticket creado',message:'<img src=x onerror=alert(1)>',read_at:null,created_at:'2026-11-29T18:00:00Z'}]})}));
+  vm.runInContext("state.user={name:'Directivo',role:'director'}",ctx);
+  await vm.runInContext('refreshNotifications({silent:true})',ctx);
+  const markup=vm.runInContext('notificationButton()',ctx);assert.match(markup,/125 sin leer/);assert.match(markup,/99\+/);
+  const center={innerHTML:''};ctx.document.getElementById=id=>id==='notification-center'?center:null;
+  vm.runInContext('renderNotifications()',ctx);assert.match(center.innerHTML,/Marcar todas como leídas/);assert.match(center.innerHTML,/Cargar más/);assert.ok(!center.innerHTML.includes('<img'));assert.match(center.innerHTML,/&lt;img/);
+});
+test('temporary notification errors and late responses preserve session isolation',async()=>{
+  const {ctx,store}=browser(async()=>{throw new TypeError('offline');});vm.runInContext("state.user={role:'director'};state.notifications={unread_count:3,notifications:[]}",ctx);
+  await vm.runInContext('refreshNotifications({silent:true})',ctx);
+  assert.equal(store.get('fc_token'),'saved-session');assert.equal(vm.runInContext('state.notifications.unread_count',ctx),3);assert.match(vm.runInContext('state.notificationsError',ctx),/No se pudieron actualizar/);
+  let resolve;ctx.fetch=()=>new Promise(r=>{resolve=r;});const pending=vm.runInContext('refreshNotifications({silent:true})',ctx);
+  vm.runInContext('logout(false)',ctx);resolve({status:200,ok:true,json:async()=>({unread_count:99,notifications:[]})});await pending;
+  assert.equal(vm.runInContext('state.notifications',ctx),null);assert.equal(store.has('fc_token'),false);
+});

@@ -101,3 +101,21 @@ ALTER TABLE ticket_evidence ADD COLUMN IF NOT EXISTS storage_path TEXT;
 ALTER TABLE ticket_evidence ADD COLUMN IF NOT EXISTS mime_type TEXT;
 ALTER TABLE ticket_evidence ADD COLUMN IF NOT EXISTS file_size INTEGER;
 ALTER TABLE ticket_evidence ADD COLUMN IF NOT EXISTS original_name TEXT;
+
+-- In-panel notifications and per-account read state (backend-only).
+CREATE TABLE IF NOT EXISTS notifications (
+  id BIGSERIAL PRIMARY KEY,
+  user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  ticket_id BIGINT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('ticket_created','status_changed','due_soon')),
+  source_key TEXT NOT NULL,
+  scheduled_for TIMESTAMPTZ,
+  title TEXT NOT NULL,
+  message TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  read_at TIMESTAMPTZ,
+  UNIQUE(user_id,ticket_id,kind,source_key)
+);
+CREATE INDEX IF NOT EXISTS notifications_user_history ON notifications(user_id,id DESC);
+CREATE INDEX IF NOT EXISTS notifications_user_unread ON notifications(user_id,id DESC) WHERE read_at IS NULL;
+ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;

@@ -283,6 +283,45 @@ test('migration, catalogs, tracking and the two authorized logins',async t=>{
       for(const q of ['page=0','page=-1','page=1.5','page=2147483648','page=bad','page_size=0','page_size=101','page_size=1.5','page_size=','status=wrong'])assert.equal((await api('/api/tickets?'+q,'GET',null,admin.token)).status,400,q);
       assert.equal((await api('/api/tickets?page=2&page_size=100')).status,401);
     });
+    await t.test('notifications deliver ticket events with private persistent read state and safe pagination',async()=>{
+      assert.equal((await api('/api/notifications')).status,401);
+      const a=await api('/api/notifications','GET',null,admin.token),d=await api('/api/notifications','GET',null,director.token);
+      assert.equal(a.status,200,a.error);assert.equal(d.status,200,d.error);
+      const created=a.notifications.find(n=>n.kind==='ticket_created');assert.ok(created);assert.equal(typeof created.id,'string');
+      const status=a.notifications.find(n=>n.kind==='status_changed');assert.ok(status);assert.match(status.message,/ → /);
+      assert.equal((await api('/api/notifications/'+created.id+'/read','PATCH',{},director.token)).status,404);
+      const first=await api('/api/notifications/'+created.id+'/read','PATCH',{},admin.token);assert.equal(first.status,200);
+      const second=await api('/api/notifications/'+created.id+'/read','PATCH',{},admin.token);assert.equal(second.notification.read_at,first.notification.read_at);
+      const unread=await api('/api/notifications?unread=true','GET',null,admin.token);assert.ok(!unread.notifications.some(n=>n.id===created.id));assert.ok(unread.notifications.every(n=>!n.read_at));
+      await api('/api/notifications/read-all','POST',{through_id:a.latest_id},admin.token);
+      assert.equal((await api('/api/notifications','GET',null,admin.token)).unread_count,0);
+      assert.equal((await api('/api/notifications','GET',null,director.token)).unread_count,d.unread_count);
+      await db.query("INSERT INTO notifications(user_id,ticket_id,kind,source_key,title,message) SELECT $1,$2,'ticket_created','pagination-'||n,'Ticket creado','Prueba' FROM generate_series(1,105) n",[admin.user.id,created.ticket_id]);
+      const ids=[];let before='';do{const page=await api('/api/notifications?unread=true'+(before?'&before='+before:''),'GET',null,admin.token);assert.equal(page.unread_count,105);assert.ok(page.notifications.length<=50);ids.push(...page.notifications.map(n=>n.id));before=page.next_before;}while(before);
+      assert.equal(ids.length,105);assert.equal(new Set(ids).size,105);
+      // A notification arriving after the displayed snapshot must stay unread.
+      const snapshot=await api('/api/notifications','GET',null,admin.token);
+      const newer=(await db.query("INSERT INTO notifications(user_id,ticket_id,kind,source_key,title,message) VALUES($1,$2,'ticket_created','new-arrival','Ticket creado','Prueba') RETURNING id",[admin.user.id,created.ticket_id])).rows[0];
+      await api('/api/notifications/read-all','POST',{through_id:snapshot.latest_id},admin.token);
+      assert.deepEqual((await api('/api/notifications?unread=true','GET',null,admin.token)).notifications.map(n=>n.id),[String(newer.id)]);
+      for(const query of ['before=0','before=9223372036854775808','before=abc','unread=bad'])assert.equal((await api('/api/notifications?'+query,'GET',null,admin.token)).status,400);
+      assert.equal((await api('/api/notifications/read-all','POST',{through_id:42},admin.token)).status,400);
+      assert.equal((await db.query("SELECT relrowsecurity FROM pg_class WHERE relname='notifications'")).rows[0].relrowsecurity,true);
+    });
+    await t.test('deadline notifications deduplicate per schedule and disappear after rescheduling or closure',async()=>{
+      const made=await api('/api/tickets','POST',{...body,scheduled_at:new Date(Date.now()+3600000).toISOString()},admin.token);assert.equal(made.status,201,made.error);
+      const ticketId=String(made.ticket.id);
+      const inbox=()=>api('/api/notifications','GET',null,admin.token);
+      const reminder=data=>data.notifications.find(n=>n.ticket_id===ticketId&&n.kind==='due_soon');
+      const first=reminder(await inbox());assert.ok(first);assert.equal(first.overdue,false);
+      await api('/api/notifications/'+first.id+'/read','PATCH',{},admin.token);
+      assert.ok(reminder(await inbox()).read_at);assert.equal(reminder(await inbox()).id,first.id);
+      await db.query("UPDATE tickets SET scheduled_at=NOW()+INTERVAL '48 hours' WHERE id=$1",[ticketId]);assert.equal(reminder(await inbox()),undefined);
+      await db.query("UPDATE tickets SET scheduled_at=NOW()-INTERVAL '1 hour' WHERE id=$1",[ticketId]);
+      const overdue=reminder(await inbox());assert.ok(overdue.overdue);assert.notEqual(overdue.id,first.id);assert.equal(overdue.read_at,null);
+      await db.query("UPDATE tickets SET status='cancelled' WHERE id=$1",[ticketId]);assert.equal(reminder(await inbox()),undefined);
+      assert.equal((await db.query("SELECT count(*)::int n FROM notifications WHERE user_id=$1 AND ticket_id=$2 AND kind='due_soon'",[admin.user.id,ticketId])).rows[0].n,2);
+    });
     await t.test('changing a password invalidates previous sessions',async()=>{
       const changed=await api('/api/auth/password','POST',{current_password:password,new_password:'New-test-password-2026!'},director.token);
       assert.equal(changed.status,200);

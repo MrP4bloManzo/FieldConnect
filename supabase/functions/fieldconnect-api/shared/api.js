@@ -25,12 +25,54 @@ async function authenticate(req, res, next) {
     return res.status(401).json({ error: "Sesión inválida o expirada. Inicia sesión nuevamente." });
   }
 }
-function event(client, ticketId, actorId, eventType, details) {
-  return client.query(
-    "INSERT INTO ticket_events(ticket_id,actor_id,event_type,details) VALUES($1,$2,$3,$4)",
+async function event(client, ticketId, actorId, eventType, details) {
+  const result=await client.query(
+    "INSERT INTO ticket_events(ticket_id,actor_id,event_type,details) VALUES($1,$2,$3,$4) RETURNING id",
     [ticketId, actorId, eventType, jsonParam(details || {})]
   );
+  if(['ticket_created','status_changed'].includes(eventType)){
+    const labels={available:'Disponible',assigned:'Asignado',in_progress:'En progreso',on_hold:'En espera',completed:'Completado',cancelled:'Cancelado'};
+    const title=eventType==='ticket_created'?'Ticket creado':'Estado del ticket actualizado';
+    const change=eventType==='status_changed'?' · '+(labels[details.from]||'Estado anterior')+' → '+(labels[details.to]||'Estado actualizado'):'';
+    await client.query("INSERT INTO notifications(user_id,ticket_id,kind,source_key,title,message) SELECT u.id,t.id,$2,$3,$4,t.folio||' · '||left(t.client,160)||' · '||left(t.project,160)||$5 FROM users u CROSS JOIN tickets t WHERE t.id=$1 AND u.active AND u.role IN ('admin','director') ON CONFLICT DO NOTHING",[ticketId,eventType,'event:'+result.rows[0].id,title,change]);
+  }
+  return result;
 }
+
+const validNotificationId=value=>typeof value==='string'&&/^[1-9]\d{0,18}$/.test(value)&&BigInt(value)<=9223372036854775807n;
+app.get('/api/notifications',authenticate,asyncRoute(async(req,res)=>{
+  if(req.query.before!==undefined&&!validNotificationId(req.query.before))throw inputError('Identificador de página inválido.');
+  if(req.query.unread!==undefined&&!['true','false'].includes(req.query.unread))throw inputError('Filtro inválido.');
+  const c=await pool.connect();
+  try{
+    await c.query('BEGIN');
+    // Generated on panel refresh, so no cron, email, or duplicate reminder per schedule.
+    await c.query("INSERT INTO notifications(user_id,ticket_id,kind,source_key,scheduled_for,title,message) SELECT $1,t.id,'due_soon',EXTRACT(EPOCH FROM t.scheduled_at)::text,t.scheduled_at,'Ticket por vencer',t.folio||' · '||left(t.client,160)||' · '||left(t.project,160) FROM tickets t WHERE t.status NOT IN ('completed','cancelled') AND t.scheduled_at<=NOW()+INTERVAL '24 hours' ON CONFLICT DO NOTHING",[req.user.id]);
+    const r=await c.query(`WITH visible AS (
+      SELECT n.*,t.folio,t.status AS ticket_status,
+        (n.kind='due_soon' AND n.scheduled_for<NOW()) AS overdue
+      FROM notifications n JOIN tickets t ON t.id=n.ticket_id WHERE n.user_id=$1
+        AND (n.kind<>'due_soon' OR (t.status NOT IN ('completed','cancelled') AND t.scheduled_at=n.scheduled_for AND t.scheduled_at<=NOW()+INTERVAL '24 hours'))
+    ), page AS (SELECT * FROM visible WHERE ($2::bigint IS NULL OR id<$2) AND (NOT $3::boolean OR read_at IS NULL) ORDER BY id DESC LIMIT 51)
+    SELECT (SELECT COUNT(*)::int FROM visible WHERE read_at IS NULL) AS unread_count,
+      (SELECT MAX(id)::text FROM visible) AS latest_id,
+      COALESCE((SELECT json_agg(to_jsonb(p)||jsonb_build_object('id',p.id::text,'ticket_id',p.ticket_id::text) ORDER BY p.id DESC) FROM page p),'[]'::json) AS notifications`,[req.user.id,req.query.before||null,req.query.unread==='true']);
+    await c.query('COMMIT');
+    const data=r.rows[0],items=data.notifications.slice(0,50);
+    res.json({...data,notifications:items,next_before:data.notifications.length>50?String(items[49].id):null});
+  }catch(err){await c.query('ROLLBACK');throw err;}finally{c.release();}
+}));
+app.patch('/api/notifications/:id/read',authenticate,asyncRoute(async(req,res)=>{
+  if(!validNotificationId(req.params.id))throw inputError('Identificador inválido.');
+  const r=await pool.query('UPDATE notifications SET read_at=COALESCE(read_at,NOW()) WHERE id=$1 AND user_id=$2 RETURNING id,read_at',[req.params.id,req.user.id]);
+  if(!r.rows[0])return res.status(404).json({error:'Notificación no encontrada.'});
+  res.json({notification:r.rows[0]});
+}));
+app.post('/api/notifications/read-all',authenticate,asyncRoute(async(req,res)=>{
+  if(!validNotificationId(req.body?.through_id))throw inputError('Actualiza las notificaciones antes de marcarlas como leídas.');
+  const r=await pool.query('UPDATE notifications SET read_at=NOW() WHERE user_id=$1 AND id<=$2 AND read_at IS NULL RETURNING id',[req.user.id,req.body.through_id]);
+  res.json({updated:r.rowCount});
+}));
 const accountFields='id,name,email,role,active';
 const employeeFields="e.id,e.name,e.kind,e.email,e.phone,e.active,ARRAY(SELECT state_name FROM employee_coverage WHERE employee_id=e.id ORDER BY state_name) AS coverage_states";
 async function personnelSnapshot(c,type,id){

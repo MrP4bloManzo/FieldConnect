@@ -230,3 +230,37 @@ button.is-loading{display:inline-flex;align-items:center;justify-content:center;
 @keyframes fc-spin{to{transform:rotate(360deg)}}@keyframes fc-shimmer{from{background-position:200% 0}to{background-position:-200% 0}}@keyframes fc-enter{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 @media(max-width:640px){.loading-skeletons{grid-template-columns:1fr}.network-activity{bottom:16px;left:16px;max-width:calc(100vw - 32px)}.feedback-actions button{width:100%}}
 @media(prefers-reduced-motion:reduce){.loading-ring,.skeleton-card i,button.is-loading:before,.ticket-card,.report-panel{animation:none!important}}
+
+/* Centro de notificaciones y adaptación a pantallas pequeñas. */
+.notification-button{display:inline-flex;align-items:center;justify-content:center;gap:7px}
+.notification-button svg{width:18px;height:18px;flex:none}
+.notification-badge{display:inline-flex;align-items:center;justify-content:center;min-width:21px;min-height:21px;padding:2px 5px;border-radius:20px;background:#FBE4A3;color:#472F00;font-size:11px;font-weight:800;font-variant-numeric:tabular-nums}
+.notification-badge[hidden]{display:none}
+.notification-toolbar{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;margin-bottom:16px}
+.notification-toolbar>div{min-width:0}.notification-toolbar p{font-size:12px;line-height:1.6;color:var(--fc-muted);max-width:48ch}
+.notification-actions{display:flex;flex-wrap:wrap;gap:8px}.notification-toolbar>.notification-actions{flex:none;max-width:48%}
+.notification-filter{padding:12px 0;border-top:1px solid var(--fc-line);margin-bottom:10px;min-height:44px}
+.notification-list{display:grid;gap:12px}
+.notification-item{border:1px solid var(--fc-line);border-radius:12px;padding:18px;overflow-wrap:anywhere;background:var(--fc-soft)}
+.notification-item.is-unread{border-left:4px solid var(--fc-blue);background:var(--fc-blue-50)}
+.notification-item.is-overdue{border-left-color:var(--fc-amber)}
+.notification-item-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.notification-item-heading strong{line-height:1.5}.notification-item-heading .pill{flex:none}
+.notification-item p{font-size:13px;line-height:1.65;margin:10px 0;color:var(--fc-text)}
+.notification-item time{display:block;font-size:12px;color:var(--fc-muted);margin-bottom:14px}
+.notification-deadline{font-weight:600}.notification-more{display:block;margin:20px auto 0}
+.topbar,.brand,.user-box,.heading-row,.toolbar,.ticket-card,.report-kpis>.stat{min-width:0}
+.user-box{flex-wrap:wrap;justify-content:flex-end;border-radius:18px}.user-name{overflow-wrap:anywhere}
+.ticket-card h3,.ticket-card p,.folio,.stat-label,.stat-note{overflow-wrap:anywhere}
+input,select,textarea{max-width:100%}
+@media(max-width:1100px){.topbar{flex-wrap:wrap;gap:12px}.user-box{margin-left:auto}.notification-toolbar{flex-wrap:wrap}.notification-toolbar>.notification-actions{max-width:100%}}
+@media(max-width:640px){
+ .topbar{position:relative;gap:12px}.user-box{display:flex;justify-content:flex-start;gap:8px;width:100%;margin:0;padding:10px;border-radius:12px}.user-box .user-name{flex:1 1 calc(100% - 56px)}
+ .topbar .quiet{min-height:44px;padding:10px 12px}.notification-button{flex:1 1 100%}.notification-button span:first-of-type{display:inline}
+ .workspace-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%;overflow:visible}.workspace-tabs button{min-width:0;white-space:normal;padding:10px 6px;min-height:48px;font-size:12px}
+ .heading-row{align-items:stretch}.heading-row>.toolbar{width:100%}.heading-row>.toolbar button{flex:1}
+ .report-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.report-kpis .stat{padding:16px 12px}.report-kpis .stat-value{font-size:25px}
+ .form-grid,.detail-grid{grid-template-columns:minmax(0,1fr)}.span-2{grid-column:auto}.form-actions{flex-wrap:wrap}.form-actions button{flex:1 1 130px;min-height:44px}
+ .notification-item{padding:14px}.notification-item-heading{flex-wrap:wrap;gap:8px}.notification-actions{width:100%}.notification-actions button{flex:1 1 145px;min-height:44px}.notification-toolbar{gap:8px}.notification-toolbar p{max-width:none}
+ .state-checkboxes{grid-template-columns:repeat(2,minmax(0,1fr))}.pagination-actions{flex-wrap:wrap}.pagination-actions button{min-height:44px}
+}
