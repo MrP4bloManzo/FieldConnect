@@ -68,7 +68,8 @@ test('migration, catalogs, tracking and the two authorized logins',async t=>{
   const {pool}=require('../src/db');
   pool.query=(...args)=>db.query(...args).then(r=>({...r,rowCount:r.affectedRows ?? r.rows.length}));
   pool.connect=async()=>({query:pool.query,release(){}});
-  const networkFetch=global.fetch,objects=new Map();let storageFails=false;
+  const networkFetch=global.fetch,objects=new Map();let storageFails=false,onStorageUpload=null,reserved=0;
+  pool.connect=async()=>{reserved++;return {query:pool.query,release(){reserved--;}};};
   process.env.SUPABASE_URL='https://storage.test';process.env.SUPABASE_SERVICE_ROLE_KEY='test-server-key';
   global.fetch=async(url,options)=>{
     assert.ok(String(url).startsWith('https://storage.test/storage/v1/'));
@@ -77,14 +78,15 @@ test('migration, catalogs, tracking and the two authorized logins',async t=>{
     const key=String(url).split('/object/')[1];
     if(key.startsWith('sign/'))return Response.json({signedURL:'/object/sign/'+key.slice(5)+'?token=test'});
     if(options.method==='DELETE'){for(const path of JSON.parse(options.body).prefixes)objects.delete('fieldconnect-evidence/'+path);return Response.json({});}
+    if(onStorageUpload)await onStorageUpload();
     objects.set(key,{bytes:options.body,mime:options.headers['Content-Type']});return Response.json({});
   };
   const app=require('../src/server');
   global.fetch=networkFetch;
   const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
   const origin=`http://127.0.0.1:${server.address().port}`;
-  const api=async(url,method='GET',body,token)=>{
-    const r=await fetch(origin+url,{method,headers:{'Content-Type':'application/json',...(token?{Authorization:`Bearer ${token}`}:{})},body:body?JSON.stringify(body):undefined});
+  const api=async(url,method='GET',body,token,extraHeaders={})=>{
+    const r=await fetch(origin+url,{method,headers:{'Content-Type':'application/json',...(url==='/api/tickets'&&method==='POST'?{'Idempotency-Key':require('node:crypto').randomUUID()}:{}),...(token?{Authorization:`Bearer ${token}`} : {}),...extraHeaders},body:body?JSON.stringify(body):undefined});
     return {status:r.status,...await r.json()};
   };
   try {
@@ -323,6 +325,84 @@ test('migration, catalogs, tracking and the two authorized logins',async t=>{
       await db.query("UPDATE tickets SET status='cancelled' WHERE id=$1",[ticketId]);assert.equal(reminder(await inbox()),undefined);
       assert.equal((await db.query("SELECT count(*)::int n FROM notifications WHERE user_id=$1 AND ticket_id=$2 AND kind='due_soon'",[admin.user.id,ticketId])).rows[0].n,2);
     });
+    await t.test('idempotent ticket retries return the original record and reject changed payloads',async()=>{
+      const key=require('node:crypto').randomUUID(),headers={'Idempotency-Key':key};
+      const data={...body,client:'Empresa idempotente'};
+      const first=await api('/api/tickets','POST',data,admin.token,headers);assert.equal(first.status,201,first.error);
+      const retry=await api('/api/tickets','POST',Object.fromEntries(Object.entries(data).reverse()),admin.token,headers);
+      assert.equal(retry.status,201,retry.error);assert.equal(retry.replayed,true);assert.equal(retry.ticket.id,first.ticket.id);
+      assert.equal((await api('/api/tickets','POST',{...data,project:'Otro proyecto'},admin.token,headers)).status,409);
+      assert.equal((await db.query("SELECT count(*)::int n FROM tickets WHERE client='Empresa idempotente'")).rows[0].n,1);
+      assert.equal((await db.query("SELECT count(*)::int n FROM ticket_events WHERE ticket_id=$1 AND event_type='ticket_created'",[first.ticket.id])).rows[0].n,1);
+      assert.equal((await api('/api/tickets','POST',data,admin.token,{'Idempotency-Key':''})).status,400);
+      assert.equal((await api('/api/tickets','POST',data,director.token,headers)).status,201);
+    });
+    await t.test('uploads release database connections during storage IO and reject concurrent closure',async()=>{
+      const made=await api('/api/tickets','POST',{...body,client:'Empresa carga simultánea'},admin.token);assert.equal(made.status,201,made.error);
+      const before=objects.size;
+      onStorageUpload=async()=>{assert.equal(reserved,0,'No transaction or reservation during network upload');await db.query("UPDATE tickets SET status='cancelled' WHERE id=$1",[made.ticket.id]);};
+      try{
+        const result=await api('/api/tickets/'+made.ticket.id+'/evidence/upload','POST',{label:'Carga concurrente',filename:'prueba.pdf',mime_type:'application/pdf',data:Buffer.from('%PDF-1.4').toString('base64')},admin.token);
+        assert.equal(result.status,409,result.error);assert.equal(objects.size,before);
+        assert.equal((await db.query('SELECT count(*)::int n FROM ticket_evidence WHERE ticket_id=$1',[made.ticket.id])).rows[0].n,0);
+      }finally{onStorageUpload=null;}
+    });
+    await t.test('a lost COMMIT acknowledgement never deletes already registered evidence',async()=>{
+      const made=await api('/api/tickets','POST',{...body,client:'Empresa respuesta perdida'},admin.token);
+      const originalConnect=pool.connect;let armed=false;
+      pool.connect=async()=>{const c=await originalConnect();return {release:()=>c.release(),query:async(...args)=>{const r=await c.query(...args);if(armed&&args[0]==='COMMIT'){armed=false;throw Error('Simulated lost COMMIT acknowledgement');}return r;}};};
+      onStorageUpload=async()=>{armed=true;};
+      try{
+        const result=await api('/api/tickets/'+made.ticket.id+'/evidence/upload','POST',{label:'Confirmación perdida',filename:'prueba.pdf',mime_type:'application/pdf',data:Buffer.from('%PDF-1.4').toString('base64')},admin.token);
+        assert.equal(result.status,500);
+        const evidence=(await db.query('SELECT storage_path FROM ticket_evidence WHERE ticket_id=$1',[made.ticket.id])).rows[0];assert.ok(evidence);
+        assert.ok(objects.has('fieldconnect-evidence/'+evidence.storage_path));
+      }finally{onStorageUpload=null;pool.connect=originalConnect;}
+    });
+    await t.test('reconciliation cleans expired orphan uploads and preserves registered evidence',async()=>{
+      const orphan=ticket.id+'/orphan-test.pdf',registered=(await db.query('SELECT storage_path FROM ticket_evidence WHERE storage_path IS NOT NULL LIMIT 1')).rows[0].storage_path;
+      objects.set('fieldconnect-evidence/'+orphan,{bytes:new Uint8Array([1]),mime:'application/pdf'});
+      for(const path of [orphan,registered])await db.query("INSERT INTO evidence_uploads(storage_path,ticket_id,requested_by,expires_at) VALUES($1,$2,$3,NOW()-INTERVAL '1 hour') ON CONFLICT(storage_path) DO UPDATE SET state='pending',expires_at=NOW()-INTERVAL '1 hour'",[path,ticket.id,admin.user.id]);
+      assert.equal((await api('/api/auth/me','GET',null,director.token)).status,200);
+      for(let i=0;i<50&&objects.has('fieldconnect-evidence/'+orphan);i++)await new Promise(resolve=>setTimeout(resolve,20));
+      assert.equal(objects.has('fieldconnect-evidence/'+orphan),false);assert.equal(objects.has('fieldconnect-evidence/'+registered),true);
+      assert.equal((await db.query('SELECT count(*)::int n FROM evidence_uploads WHERE storage_path=$1',[orphan])).rows[0].n,0);
+      await db.query("UPDATE evidence_uploads SET state='finalized' WHERE storage_path=$1",[registered]);
+    });
+    await t.test('browser sessions use HttpOnly cookies and logout revokes only the current session',async()=>{
+      const browserHeaders={'Content-Type':'application/json','X-FC-Client':'browser','X-FC-CSRF':'1',Origin:'http://localhost:3000'};
+      const response=await fetch(origin+'/api/auth/login',{method:'POST',headers:browserHeaders,body:JSON.stringify({email:'admin@example.com',password})});
+      const login=await response.json(),setCookie=response.headers.get('set-cookie');assert.equal(response.status,200);assert.equal(login.token,undefined);assert.equal(login.authenticated,true);assert.match(setCookie,/HttpOnly/);
+      const cookie=setCookie.split(';')[0],headers={...browserHeaders,Cookie:cookie};
+      assert.equal((await api('/api/auth/me','GET',null,null,headers)).status,200);
+      assert.equal((await api('/api/auth/me','GET',null,null,{Cookie:cookie})).status,401);
+      assert.equal((await api('/api/auth/logout','POST',{},null,headers)).status,200);
+      assert.equal((await api('/api/auth/me','GET',null,null,headers)).status,401);
+      assert.equal((await api('/api/auth/me','GET',null,admin.token)).status,200,'Other devices stay signed in');
+      const session=(await db.query('SELECT token_hash FROM auth_sessions WHERE id=$1',[admin.token.split('.')[1]])).rows[0];assert.equal(session.token_hash.length,64);assert.ok(!session.token_hash.includes(admin.token));
+    });
+    await t.test('socket tickets are single-use and revoked sessions cannot reconnect',async()=>{
+      const crypto=require('node:crypto');
+      const auth=require('../src/session-auth')({pool,randomUUID:crypto.randomUUID,digest:async value=>crypto.createHash('sha256').update(value).digest('hex')});
+      const login=await api('/api/auth/login','POST',{email:'admin@example.com',password});
+      const ticket=await api('/api/auth/socket-token','POST',{},login.token);assert.equal(ticket.status,200);
+      const connection=auth.socketAuthenticator();assert.ok(await connection(ticket.token));
+      assert.equal(await auth.socketAuthenticator()(ticket.token),null);
+      assert.equal((await api('/api/auth/me','GET',null,ticket.token)).status,401,'Socket tickets cannot call REST');
+      assert.equal((await api('/api/auth/logout','POST',{},login.token)).status,200);
+      assert.equal(await connection(ticket.token),null);
+      assert.equal((await api('/api/auth/me','GET',null,login.token)).status,401);
+      assert.match(auth.cookie('test'),/Secure; SameSite=None; Partitioned/);
+    });
+    await t.test('failed login sources do not lock the same account from a different source',async()=>{
+      const createRouter=require('../src/fetch-router'),crypto=require('node:crypto');
+      const router=createRouter(),auth=require('../src/session-auth')({pool,randomUUID:crypto.randomUUID,digest:async v=>crypto.createHash('sha256').update(v).digest('hex')});
+      require('../src/api')(router,{pool,auth,bcrypt,analytics:require('../src/analytics'),randomUUID:crypto.randomUUID});
+      const login=async(ip,pass)=>router.handle(new Request('https://api.test/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json','X-Forwarded-For':ip},body:JSON.stringify({email:'admin@example.com',password:pass})}),'/api/auth/login');
+      for(let i=0;i<5;i++)assert.equal((await login('198.51.100.1','Wrong-password')).status,401);
+      const blocked=await login('198.51.100.1',password);assert.equal(blocked.status,429);assert.ok(blocked.headers.get('retry-after'));
+      assert.equal((await login('198.51.100.2',password)).status,200);
+    });
     await t.test('changing a password invalidates previous sessions',async()=>{
       const changed=await api('/api/auth/password','POST',{current_password:password,new_password:'New-test-password-2026!'},director.token);
       assert.equal(changed.status,200);
@@ -333,7 +413,7 @@ test('migration, catalogs, tracking and the two authorized logins',async t=>{
       assert.equal((await api('/api/auth/login','POST',{email:'director@example.com',password})).status,401);
     });
     await t.test('repeated failed logins are rate limited',async()=>{
-      for(let i=0;i<10;i++)assert.equal((await api('/api/auth/login','POST',{email:'missing@example.com',password})).status,401);
+      for(let i=0;i<5;i++)assert.equal((await api('/api/auth/login','POST',{email:'missing@example.com',password})).status,401);
       assert.equal((await api('/api/auth/login','POST',{email:'missing@example.com',password})).status,429);
     });
   } finally { await new Promise(resolve=>server.close(resolve));await pool.end();await db.close(); }

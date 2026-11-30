@@ -138,3 +138,56 @@ DO $$ BEGIN
     FOR EACH ROW EXECUTE FUNCTION notify_notification_change();
   END IF;
 END $$;
+
+-- Session revocation, scoped socket tickets and reliable write journals.
+CREATE TABLE IF NOT EXISTS auth_sessions (
+  id UUID PRIMARY KEY,
+  user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL,
+  session_version INTEGER NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW()+INTERVAL '8 hours'),
+  revoked_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS auth_sessions_user ON auth_sessions(user_id);
+CREATE INDEX IF NOT EXISTS auth_sessions_expiry ON auth_sessions(expires_at);
+ALTER TABLE auth_sessions ENABLE ROW LEVEL SECURITY;
+CREATE TABLE IF NOT EXISTS auth_socket_tickets (
+  id UUID PRIMARY KEY,
+  session_id UUID NOT NULL REFERENCES auth_sessions(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW()+INTERVAL '45 seconds')
+);
+CREATE INDEX IF NOT EXISTS auth_socket_session ON auth_socket_tickets(session_id);
+CREATE INDEX IF NOT EXISTS auth_socket_expiry ON auth_socket_tickets(expires_at);
+ALTER TABLE auth_socket_tickets ENABLE ROW LEVEL SECURITY;
+CREATE TABLE IF NOT EXISTS auth_rate_limits (
+  bucket TEXT PRIMARY KEY,
+  attempts INTEGER NOT NULL DEFAULT 1,
+  reset_at TIMESTAMPTZ NOT NULL DEFAULT (NOW()+INTERVAL '15 minutes'),
+  blocked_until TIMESTAMPTZ
+);
+ALTER TABLE auth_rate_limits ENABLE ROW LEVEL SECURITY;
+CREATE TABLE IF NOT EXISTS ticket_requests (
+  user_id BIGINT NOT NULL REFERENCES users(id),
+  request_key UUID NOT NULL,
+  payload_hash TEXT NOT NULL,
+  ticket_id BIGINT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  response JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY(user_id,request_key)
+);
+CREATE INDEX IF NOT EXISTS ticket_requests_ticket ON ticket_requests(ticket_id);
+ALTER TABLE ticket_requests ENABLE ROW LEVEL SECURITY;
+CREATE TABLE IF NOT EXISTS evidence_uploads (
+  storage_path TEXT PRIMARY KEY,
+  ticket_id BIGINT NOT NULL REFERENCES tickets(id),
+  requested_by BIGINT NOT NULL REFERENCES users(id),
+  state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','finalized','cleanup')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW()+INTERVAL '1 hour')
+);
+CREATE INDEX IF NOT EXISTS evidence_uploads_expiry ON evidence_uploads(expires_at) WHERE state<>'finalized';
+CREATE INDEX IF NOT EXISTS evidence_uploads_ticket ON evidence_uploads(ticket_id);
+CREATE INDEX IF NOT EXISTS evidence_uploads_requester ON evidence_uploads(requested_by);
+ALTER TABLE evidence_uploads ENABLE ROW LEVEL SECURITY;

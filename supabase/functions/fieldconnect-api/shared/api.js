@@ -1,4 +1,4 @@
-function registerApi(app, { pool, jwt, bcrypt, analytics, jwtSecret, randomUUID, storage, jsonParam=JSON.stringify }) {
+function registerApi(app, { pool, bcrypt, analytics, randomUUID, storage, auth, defer=task=>task.catch(()=>{}), jsonParam=JSON.stringify }) {
 const ADMIN = "admin";
 const DIRECTOR = "director";
 const PERMISSIONS={personnel_accounts:[DIRECTOR],personnel_edit:[DIRECTOR],personnel_state:[DIRECTOR],personnel_create:[ADMIN,DIRECTOR],personnel_coverage:[ADMIN,DIRECTOR],personnel_audit:[DIRECTOR],evidence_write:[ADMIN,DIRECTOR]};
@@ -11,20 +11,13 @@ const roles = (...allowed) => (req, res, next) => allowed.includes(req.user.role
   : res.status(403).json({ error: "No tienes permisos para esta operación." });
 
 async function authenticate(req, res, next) {
-  const header = req.headers.authorization || "";
-  const token = header.replace(/^Bearer\s+/i, "");
-  if (!token) return res.status(401).json({ error: "Inicia sesión para continuar." });
   try {
-    const claims = await jwt.verify(token, jwtSecret);
-    const current = await pool.query("SELECT id,name,email,role,session_version FROM users WHERE id=$1 AND active=TRUE AND role IN ('admin','director')", [claims.id]);
-    if (!current.rows[0] || Number(claims.ver || 0)!==current.rows[0].session_version) return res.status(401).json({ error: "Sesión expirada. Inicia sesión nuevamente." });
-    req.user = current.rows[0];
-    return next();
-  } catch (err) {
-    if (!['JsonWebTokenError','TokenExpiredError','NotBeforeError'].includes(err.name)) return next(err);
-    return res.status(401).json({ error: "Sesión inválida o expirada. Inicia sesión nuevamente." });
-  }
+    const current=await auth.authenticate(req);
+    if(!current)return res.status(401).json({error:'Inicia sesión nuevamente para continuar.'});
+    req.user=current;req.sessionId=current.session_id;return next();
+  }catch(err){return next(err);}
 }
+
 async function event(client, ticketId, actorId, eventType, details) {
   const result=await client.query(
     "INSERT INTO ticket_events(ticket_id,actor_id,event_type,details) VALUES($1,$2,$3,$4) RETURNING id",
@@ -94,37 +87,55 @@ const ticketSelect = "SELECT t.*, creator.name AS creator_name, logistics.name A
   "FROM tickets t LEFT JOIN users creator ON creator.id=t.created_by " +
   "LEFT JOIN employees logistics ON logistics.id=t.logistics_owner LEFT JOIN employees idc ON idc.id=t.idc_owner";
 
-app.get("/api/health", (_req, res) => res.json({ ok: true, service: "FieldConnect Group" }));
+let reconciliationRunning=false;
+async function reconcileEvidence(){
+  if(!storage||reconciliationRunning)return;
+  reconciliationRunning=true;
+  try{
+    // Claim short leases in PostgreSQL, release all locks, then contact Storage.
+    const r=await pool.query("UPDATE evidence_uploads SET state='cleanup',expires_at=NOW()+INTERVAL '5 minutes' WHERE storage_path IN (SELECT j.storage_path FROM evidence_uploads j WHERE state IN ('pending','cleanup') AND expires_at<NOW() AND NOT EXISTS(SELECT 1 FROM ticket_evidence e WHERE e.storage_path=j.storage_path) ORDER BY expires_at LIMIT 5 FOR UPDATE SKIP LOCKED) RETURNING storage_path");
+    for(const row of r.rows){
+      try{await storage.remove(row.storage_path);await pool.query('DELETE FROM evidence_uploads WHERE storage_path=$1',[row.storage_path]);}
+      catch{console.error('Evidence cleanup will retry');}
+    }
+    await pool.query("DELETE FROM evidence_uploads WHERE storage_path IN (SELECT storage_path FROM evidence_uploads WHERE state='finalized' LIMIT 100)");
+  }finally{reconciliationRunning=false;}
+}
+app.get("/api/health", (_req, res) => res.json({ ok: true, service: "FieldConnect Group", version:'security-12' }));
 
 app.post("/api/auth/login", asyncRoute(async (req, res) => {
-  const body = req.body || {};
-  if (!required(body.email) || !required(body.password)) {
-    return res.status(400).json({ error: "Correo y contraseña son obligatorios." });
+  const body=req.body||{},browser=req.headers['x-fc-client']==='browser';
+  if(browser&&!auth.browserRequestAllowed(req))return res.status(403).json({error:'Solicitud de acceso no permitida.'});
+  if(!required(body.email)||!required(body.password)||body.email.length>254||body.password.length>128)return res.status(400).json({error:'Revisa tu correo y contraseña.'});
+  const email=body.email.trim().toLowerCase(),ip=String(req.clientIp||req.ip||'unknown');
+  const source='ip:'+await auth.digest(ip),pair='pair:'+await auth.digest(ip+'|'+email);
+  const blocked=await pool.query("SELECT GREATEST(1,CEIL(EXTRACT(EPOCH FROM (blocked_until-NOW()))))::int AS seconds FROM auth_rate_limits WHERE bucket IN ($1,$2) AND blocked_until>NOW() ORDER BY blocked_until DESC LIMIT 1",[source,pair]);
+  if(blocked.rows[0]){res.setHeader('Retry-After',String(blocked.rows[0].seconds));return res.status(429).json({error:'Espera un momento antes de volver a intentar.',retry_after:blocked.rows[0].seconds});}
+  const attempts=await pool.query("INSERT INTO auth_rate_limits(bucket) VALUES($1),($2) ON CONFLICT(bucket) DO UPDATE SET attempts=CASE WHEN auth_rate_limits.reset_at<NOW() THEN 1 ELSE auth_rate_limits.attempts+1 END,reset_at=CASE WHEN auth_rate_limits.reset_at<NOW() THEN NOW()+INTERVAL '15 minutes' ELSE auth_rate_limits.reset_at END,blocked_until=CASE WHEN auth_rate_limits.reset_at<NOW() THEN NULL ELSE auth_rate_limits.blocked_until END RETURNING bucket,attempts",[source,pair]);
+  if(attempts.rows.some(a=>a.attempts>(a.bucket===source?100:10))){res.setHeader('Retry-After','900');return res.status(429).json({error:'Demasiados intentos desde esta conexión. Intenta más tarde.',retry_after:900});}
+  const result=await pool.query("SELECT id,name,email,password_hash,role,active,session_version FROM users WHERE email=LOWER($1)",[email]);
+  const user=result.rows[0];
+  if(!user||!user.active||![ADMIN,DIRECTOR].includes(user.role)||!await bcrypt.compare(body.password,user.password_hash)){
+    const n=attempts.rows.find(a=>a.bucket===pair).attempts;
+    if(n>=5)await pool.query("UPDATE auth_rate_limits SET blocked_until=NOW()+($2::int*INTERVAL '1 second') WHERE bucket=$1",[pair,Math.min(30,2**(n-5))]);
+    return res.status(401).json({error:'Credenciales incorrectas.'});
   }
-  if (body.email.length>254 || body.password.length>128) return res.status(400).json({error:"Revisa tu correo y contraseña."});
-  const bucket=body.email.trim().toLowerCase();
-  const attempt=await pool.query("INSERT INTO login_attempts(bucket) VALUES($1) ON CONFLICT(bucket) DO UPDATE SET attempts=CASE WHEN login_attempts.reset_at<NOW() THEN 1 ELSE login_attempts.attempts+1 END,reset_at=CASE WHEN login_attempts.reset_at<NOW() THEN NOW()+INTERVAL '15 minutes' ELSE login_attempts.reset_at END RETURNING attempts",[bucket]);
-  if(attempt.rows[0].attempts>10)return res.status(429).json({error:"Demasiados intentos. Intenta de nuevo en 15 minutos."});
-  const result = await pool.query(
-    "SELECT id,name,email,password_hash,role,active,session_version FROM users WHERE email=LOWER($1)",
-    [body.email.trim()]
-  );
-  const user = result.rows[0];
-  if (!user || !user.active || ![ADMIN,DIRECTOR].includes(user.role) || !(await bcrypt.compare(body.password, user.password_hash))) {
-    return res.status(401).json({ error: "Credenciales incorrectas." });
-  }
-  const token = await jwt.sign(
-    { id: user.id, name: user.name, email: user.email, role: user.role, ver:user.session_version },
-    jwtSecret,
-    { expiresIn: "8h" }
-  );
-  await pool.query("DELETE FROM login_attempts WHERE bucket=$1",[bucket]);
-  res.json({ token, user: { id: user.id, name: user.name, email: user.email, role: user.role, permissions:permissionsFor(user.role) } });
+  const token=await auth.issue(user);
+  await pool.query('DELETE FROM auth_rate_limits WHERE bucket=$1',[pair]);
+  if(browser)res.setHeader('Set-Cookie',auth.cookie(token));
+  defer(auth.cleanup());
+  res.json({...(browser?{authenticated:true}:{token}),user:{id:user.id,name:user.name,email:user.email,role:user.role,permissions:permissionsFor(user.role)}});
+}));
+app.post('/api/auth/logout',authenticate,asyncRoute(async(req,res)=>{
+  await auth.revoke(req.sessionId);res.setHeader('Set-Cookie',auth.cookie('',true));res.json({message:'Sesión cerrada en el servidor.'});
+}));
+app.post('/api/auth/socket-token',authenticate,asyncRoute(async(req,res)=>{
+  res.json({token:await auth.issueSocket(req.sessionId)});
 }));
 
 app.post("/api/auth/password", authenticate, asyncRoute(async(req,res)=>{
   const b=req.body || {};
-  if(!required(b.current_password)||!required(b.new_password)||b.new_password.length<12||b.new_password.length>72)return res.status(400).json({error:"La contraseña nueva debe tener entre 12 y 72 caracteres."});
+  if(!required(b.current_password)||!required(b.new_password)||b.new_password.length<12||b.new_password.length>72||new TextEncoder().encode(b.new_password).length>72)return res.status(400).json({error:"La contraseña nueva debe tener entre 12 y 72 caracteres."});
   const r=await pool.query("SELECT password_hash FROM users WHERE id=$1",[req.user.id]);
   if(!await bcrypt.compare(b.current_password,r.rows[0].password_hash))return res.status(400).json({error:"La contraseña actual no es correcta."});
   const hash=await bcrypt.hash(b.new_password,12);
@@ -146,6 +157,7 @@ app.get("/api/auth/me", authenticate, asyncRoute(async (req, res) => {
     [req.user.id]
   );
   if (!result.rows[0] || !result.rows[0].active) return res.status(401).json({ error: "Usuario inactivo." });
+  if(req.user.role===DIRECTOR)defer(reconcileEvidence());
   res.json({ user: {...result.rows[0],permissions:permissionsFor(result.rows[0].role)} });
 }));
 
@@ -379,6 +391,10 @@ app.get("/api/tickets", authenticate, asyncRoute(async (req, res) => {
 
 app.post("/api/tickets", authenticate, roles(ADMIN,DIRECTOR), asyncRoute(async (req, res) => {
   const b = req.body || {};
+  const requestKey=req.headers['idempotency-key'];
+  if(!auth.validId(requestKey))return res.status(400).json({error:'Falta una clave de operación válida. Recarga el formulario.'});
+  const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+  const payloadHash=await auth.digest(JSON.stringify(canonical(b)));
   const requiredFields = ["project","service_type","site_name","region","address","scope","access_folio"];
   if (requiredFields.some((k) => !required(b[k]))) {
     return res.status(400).json({ error: "Completa proyecto, tipo de servicio, sitio, región, domicilio, alcance y folio de acceso." });
@@ -403,6 +419,13 @@ app.post("/api/tickets", authenticate, roles(ADMIN,DIRECTOR), asyncRoute(async (
   const c = await pool.connect();
   try {
     await c.query("BEGIN");
+    await c.query('SELECT pg_advisory_xact_lock(hashtext($1))',['ticket:'+req.user.id+':'+requestKey]);
+    const previous=(await c.query('SELECT payload_hash,response FROM ticket_requests WHERE user_id=$1 AND request_key=$2',[req.user.id,requestKey])).rows[0];
+    if(previous){
+      await c.query('ROLLBACK');
+      if(previous.payload_hash!==payloadHash)return res.status(409).json({error:'Esta operación ya se utilizó con otros datos. Abre un formulario nuevo.'});
+      return res.status(201).json({...previous.response,replayed:true});
+    }
     const companyId=required(b.client)?await resolveCompany(c,b.client):b.company_id;
     const result = await c.query(
       "INSERT INTO tickets(folio,client,project,site_id,service_type,site_name,region,address,contact_name,contact_phone," +
@@ -415,6 +438,7 @@ app.post("/api/tickets", authenticate, roles(ADMIN,DIRECTOR), asyncRoute(async (
        b.technical_notes || "",amounts[0],amounts[1],amounts[2],paymentStatus,b.financial_notes || "",req.user.id,companyId,b.access_folio.trim(),b.logistics_owner,b.idc_owner,b.service_state||null]
     );
     await event(c, result.rows[0].id, req.user.id, "ticket_created", { folio: folio });
+    await c.query('INSERT INTO ticket_requests(user_id,request_key,payload_hash,ticket_id,response) VALUES($1,$2,$3,$4,$5)',[req.user.id,requestKey,payloadHash,result.rows[0].id,jsonParam({ticket:result.rows[0]})]);
     await c.query("COMMIT");
     res.status(201).json({ ticket: result.rows[0] });
   } catch (err) {
@@ -599,23 +623,39 @@ app.post('/api/tickets/:id/evidence/upload',authenticate,permit('evidence_write'
   const extension={'image/png':'png','image/jpeg':'jpg','image/webp':'webp','application/pdf':'pdf'}[mime];
   if(!mime||b.mime_type!==mime||!(new RegExp('\\.'+(extension==='jpg'?'jpe?g':extension)+'$','i')).test(b.filename))throw inputError('Solo se admiten fotos JPG, PNG, WebP y documentos PDF cuyo contenido corresponda al formato.');
   if(!storage)return res.status(503).json({error:'El almacenamiento de evidencias no está configurado.'});
-  const c=await pool.connect();let path,uploaded=false;
+  const initial=(await pool.query('SELECT id,status FROM tickets WHERE id=$1',[req.params.id])).rows[0];
+  if(!initial)return res.status(404).json({error:'Ticket no encontrado.'});
+  if(['completed','cancelled'].includes(initial.status))return res.status(409).json({error:'El ticket ya está cerrado.'});
+  const path=initial.id+'/'+randomUUID()+'.'+extension;
+  await pool.query('INSERT INTO evidence_uploads(storage_path,ticket_id,requested_by) VALUES($1,$2,$3)',[path,initial.id,req.user.id]);
+  let c=null,committed=false;
   try{
-    await c.query('BEGIN');
+    // No transaction, reserved connection or ticket lock is held during upload.
+    await storage.upload(path,bytes,mime);
+    c=await pool.connect();await c.query('BEGIN');
     const t=(await c.query('SELECT id,status FROM tickets WHERE id=$1 FOR UPDATE',[req.params.id])).rows[0];
-    if(!t){await c.query('ROLLBACK');return res.status(404).json({error:'Ticket no encontrado.'});}
-    if(['completed','cancelled'].includes(t.status)){await c.query('ROLLBACK');return res.status(409).json({error:'El ticket ya está cerrado.'});}
-    path=t.id+'/'+randomUUID()+'.'+extension;
-    await storage.upload(path,bytes,mime);uploaded=true;
+    if(!t||['completed','cancelled'].includes(t.status)){const err=new Error('El ticket se cerró durante la carga. El archivo no fue agregado.');err.status=409;throw err;}
+    const current=await c.query("SELECT s.id FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND s.revoked_at IS NULL AND s.expires_at>NOW() AND s.session_version=u.session_version AND u.active AND u.role IN ('admin','director')",[req.sessionId]);
+    if(!current.rows[0]){const err=new Error('La sesión dejó de ser válida durante la carga.');err.status=401;throw err;}
     const r=await c.query("INSERT INTO ticket_evidence(ticket_id,added_by,label,url,storage_path,mime_type,file_size,original_name) VALUES($1,$2,$3,'',$4,$5,$6,$7) RETURNING id,label,mime_type,file_size,original_name,created_at",[t.id,req.user.id,b.label.trim(),path,mime,bytes.length,b.filename]);
     await event(c,t.id,req.user.id,'evidence_uploaded',{evidence_id:r.rows[0].id,label:b.label.trim(),mime_type:mime,file_size:bytes.length});
     await c.query('UPDATE tickets SET updated_at=NOW() WHERE id=$1',[t.id]);
-    await c.query('COMMIT');res.status(201).json({evidence:r.rows[0],message:'Archivo guardado de forma privada.'});
+    await c.query("UPDATE evidence_uploads SET state='finalized' WHERE storage_path=$1",[path]);
+    await c.query('COMMIT');committed=true;c.release();c=null;
+    res.status(201).json({evidence:r.rows[0],message:'Archivo guardado de forma privada.'});
   }catch(err){
-    await c.query('ROLLBACK');
-    if(uploaded)try{await storage.remove(path);}catch{console.error('No se pudo limpiar una carga de evidencia fallida.');}
+    if(c){try{await c.query('ROLLBACK');}finally{c.release();c=null;}}
+    if(!committed){
+      // COMMIT may have succeeded even if its acknowledgement was lost. Never
+      // delete an object until the database confirms that it is unreferenced.
+      const referenced=(await pool.query('SELECT id FROM ticket_evidence WHERE storage_path=$1 LIMIT 1',[path])).rows[0];
+      if(!referenced){
+        await pool.query("UPDATE evidence_uploads SET state='cleanup',expires_at=NOW()+INTERVAL '1 minute' WHERE storage_path=$1",[path]);
+        try{await storage.remove(path);await pool.query('DELETE FROM evidence_uploads WHERE storage_path=$1',[path]);}catch{console.error('Evidence cleanup recorded for retry');}
+      }
+    }
     throw err;
-  }finally{c.release();}
+  }finally{if(c)c.release();defer(reconcileEvidence());}
 }));
 app.get('/api/tickets/:id/evidence/:evidenceId/access',authenticate,asyncRoute(async(req,res)=>{
   if(![req.params.id,req.params.evidenceId].every(id=>/^[1-9]\d*$/.test(id)))throw inputError('Identificador inválido.');
@@ -626,7 +666,7 @@ app.get('/api/tickets/:id/evidence/:evidenceId/access',authenticate,asyncRoute(a
 }));
 
 app.use((err, _req, res, _next) => {
-  if([400,503].includes(err.status))return res.status(err.status).json({error:err.message});
+  if([400,401,409,503].includes(err.status))return res.status(err.status).json({error:err.message});
   if (err.code === "23514" || err.code === "23503") return res.status(400).json({error:"Revisa la empresa, el folio y los responsables activos del catálogo."});
   console.error(err);
   if (err.code === "23505") return res.status(409).json({ error: "El registro ya existe." });

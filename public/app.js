@@ -1,7 +1,8 @@
 "use strict";
 
 const app = document.getElementById("app");
-const state = { token: localStorage.getItem("fc_token") || "", user: null, tickets: [], summary:null, pagination:{page:1,page_size:25,total:0,total_pages:1}, page:1, pageSize:25, ticketsRequest:0, filter: "", query: "", view:"services", catalogs:null, analyticsQuery:{period:"month"}, analyticsData:null, analyticsRequest:0, notifications:null, notificationsLoading:false, notificationsRequest:0, notificationsFilter:false, notificationsError:'', notificationsTimer:null, notificationsQueued:false };
+try{localStorage.removeItem("fc_token");}catch{} // Remove credentials left by older releases.
+const state = { token: "cookie-session", user: null, tickets: [], summary:null, pagination:{page:1,page_size:25,total:0,total_pages:1}, page:1, pageSize:25, ticketsRequest:0, filter: "", query: "", view:"services", catalogs:null, analyticsQuery:{period:"month"}, analyticsData:null, analyticsRequest:0, notifications:null, notificationsLoading:false, notificationsRequest:0, notificationsFilter:false, notificationsError:'', notificationsTimer:null, notificationsQueued:false };
 const CHECKLIST = [
   "Se verificó el alcance solicitado",
   "Se realizaron las actividades técnicas",
@@ -59,11 +60,10 @@ async function api(url, options) {
   try{
   options = options || {};
   const {background:unused,...requestOptions}=options;options=requestOptions;
-  const headers = Object.assign({ "Content-Type":"application/json" }, options.headers || {});
-  if (state.token) headers.Authorization = "Bearer " + state.token;
+  const headers = Object.assign({ "Content-Type":"application/json", "X-FC-Client":"browser", "X-FC-CSRF":"1" }, options.headers || {});
   const token=state.token;
   let response;
-  try{response=await fetch((window.FIELDCONNECT_CONFIG?.apiBase || "") + url, Object.assign({signal:AbortSignal.timeout(45000)}, options, { headers:headers }));}
+  try{response=await fetch((window.FIELDCONNECT_CONFIG?.apiBase || "") + url, Object.assign({signal:AbortSignal.timeout(45000)}, options, { headers:headers, credentials:"include" }));}
   catch{throw Object.assign(new Error('No se pudo conectar. Revisa tu conexión e intenta nuevamente.'),{status:0});}
   const data = await response.json().catch(() => ({}));
   if (response.status === 401 && url !== "/api/auth/login") {
@@ -87,10 +87,18 @@ function logout(showMessage) {
   if(state.notificationsTimer)window.clearTimeout(state.notificationsTimer);
   state.notificationsTimer=null;state.notifications=null;state.notificationsRequest++;state.notificationsLoading=false;state.notificationsError='';state.notificationsFilter=false;state.notificationsQueued=false;
   state.ticketsRequest++;state.tickets=[];state.summary=null;state.page=1;state.pageSize=25;state.filter='';state.query='';state.pagination={page:1,page_size:25,total:0,total_pages:1};
-  localStorage.removeItem("fc_token");
+  try{localStorage.removeItem("fc_token");}catch{}
   loginView();
   if (showMessage) toast("Sesión cerrada.");
 }
+async function endSession(button){
+ const done=busyButton(button);
+ try{await api('/api/auth/logout',{method:'POST',body:'{}'});logout(true);authChannel?.postMessage('logout');}
+ catch(err){if(err.status!==401)toast('No se pudo cerrar la sesión en el servidor. Revisa tu conexión y vuelve a intentar.',true);}
+ finally{done();}
+}
+const authChannel=typeof window.BroadcastChannel==='function'?new window.BroadcastChannel('fieldconnect-auth'):null;
+if(authChannel)authChannel.onmessage=event=>{if(event.data==='logout')logout(false);};
 async function loadTickets({page=state.page,pageSize=state.pageSize}={}) {
   const request=++state.ticketsRequest,token=state.token;
   const params = new URLSearchParams();
@@ -329,9 +337,8 @@ document.addEventListener("submit", async (e) => {
     const data = formObject(form);
     try {
       const response = await api("/api/auth/login", { method:"POST", body:JSON.stringify(data) });
-      state.token = response.token;
+      state.token = "cookie-session:"+window.crypto.randomUUID();
       state.user = response.user;
-      localStorage.setItem("fc_token", state.token);
       await boot();
     } catch (err) {
       const error = document.getElementById("login-error");
@@ -364,7 +371,8 @@ document.addEventListener("submit", async (e) => {
     if (data.scheduled_at) data.scheduled_at = new Date(data.scheduled_at).toISOString();
     else delete data.scheduled_at;
     try {
-      const result = await api("/api/tickets", { method:"POST", body:JSON.stringify(data) });
+      const requestKey=form.dataset.requestKey||(form.dataset.requestKey=window.crypto.randomUUID());
+      const result = await api("/api/tickets", { method:"POST", headers:{'Idempotency-Key':requestKey}, body:JSON.stringify(data) });
       document.getElementById("modal-backdrop").remove();
       toast("Ticket creado: " + result.ticket.folio);
       await refresh();
@@ -411,7 +419,7 @@ document.addEventListener("submit", async (e) => {
 document.addEventListener("click", async (e) => {
   const button = e.target.closest("button[data-act],button#logout,button#new-ticket,button#refresh");
   if (!button) return;
-  if (button.id === "logout") return logout(true);
+  if (button.id === "logout") return endSession(button);
   if (button.id === "new-ticket") return createTicketModal();
   if (button.id === "refresh") return refresh();
   const act = button.dataset.act;
@@ -657,7 +665,7 @@ function startNotifications(){
    if(token!==state.token||state.notificationChangeTimer)return;
    state.notificationChangeTimer=window.setTimeout(()=>{state.notificationChangeTimer=null;if(token===state.token)refreshNotifications({silent:true});},180);
  };
- state.notificationsStream=window.createNotificationStream({url:url.href,token,
+ state.notificationsStream=window.createNotificationStream({url:url.href,getToken:async()=>{const ticket=await api('/api/auth/socket-token',{method:'POST',body:'{}',background:true});return ticket.token;},
    onReady:()=>{if(token===state.token)refreshNotifications({silent:true});},onChange:changed,
    onStatus:status=>{if(token!==state.token)return;state.notificationsLiveStatus=status;updateNotificationLiveStatus();},
    onUnauthorized:()=>{if(token===state.token)logout(false);}

@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const base='https://yyueagefcfoqesmegvtd.supabase.co/functions/v1/fieldconnect-api';
 const accounts=JSON.parse(fs.readFileSync('.local/access-accounts.json','utf8'));
 async function api(path,method='GET',body,token) {
-  const r=await fetch(base+path,{method,headers:{'Content-Type':'application/json',Origin:'https://mrp4blomanzo.github.io',...(token?{Authorization:'Bearer '+token}:{})},body:body?JSON.stringify(body):undefined});
+  const r=await fetch(base+path,{method,headers:{'Content-Type':'application/json','Idempotency-Key':require('crypto').randomUUID(),Origin:'https://mrp4blomanzo.github.io',...(token?{Authorization:'Bearer '+token}:{})},body:body?JSON.stringify(body):undefined});
   const d=await r.json();
   return {status:r.status,...d};
 }

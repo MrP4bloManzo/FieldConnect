@@ -1,7 +1,6 @@
 require("dotenv").config();
 const express = require("express");
 const helmet = require("helmet");
-const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
 const path = require("path");
 const { pool } = require("./db");
@@ -9,18 +8,16 @@ const {WebSocketServer}=require('ws');
 const {createClient}=require('@supabase/supabase-js');
 const {attachNotificationSocket,createNotificationSubscription}=require('./notification-live');
 
-if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
-  console.error("JWT_SECRET debe tener al menos 32 caracteres.");
-  process.exit(1);
-}
+const auth=require('./session-auth')({pool,randomUUID:require('crypto').randomUUID,digest:async value=>require('crypto').createHash('sha256').update(value).digest('hex'),secureCookies:process.env.NODE_ENV==='production',allowedOrigins:[process.env.WEB_ORIGIN||'https://mrp4blomanzo.github.io','http://localhost:3000','http://127.0.0.1:4173']});
 
 const app = express();
 app.disable("x-powered-by");
-app.use(helmet({ contentSecurityPolicy: false }));
+app.use(helmet({contentSecurityPolicy:{directives:{defaultSrc:["'none'"],scriptSrc:["'self'"],styleSrc:["'self'","'unsafe-inline'",'https://fonts.googleapis.com'],imgSrc:["'self'",'data:','blob:','https://yyueagefcfoqesmegvtd.supabase.co'],fontSrc:["'self'",'https://fonts.gstatic.com'],connectSrc:["'self'",'https://yyueagefcfoqesmegvtd.supabase.co','wss://yyueagefcfoqesmegvtd.supabase.co'],frameSrc:['https://yyueagefcfoqesmegvtd.supabase.co'],objectSrc:["'none'"],baseUri:["'none'"],formAction:["'self'"],upgradeInsecureRequests:null}}}));
+app.use('/api',(req,res,next)=>{res.setHeader('Cache-Control','no-store');next();});
 app.use(express.json({ limit: "8mb" }));
 app.use(express.static(path.join(__dirname, "..", "public")));
 
-require("./api")(app, { pool, jwt, bcrypt, analytics:require("./analytics"), jwtSecret:process.env.JWT_SECRET, randomUUID:require("crypto").randomUUID, storage:require('./evidence-storage')({baseUrl:process.env.SUPABASE_URL,apiKey:process.env.SUPABASE_SERVICE_ROLE_KEY}) });
+require("./api")(app, { pool, auth, bcrypt, analytics:require("./analytics"), randomUUID:require("crypto").randomUUID, storage:require('./evidence-storage')({baseUrl:process.env.SUPABASE_URL,apiKey:process.env.SUPABASE_SERVICE_ROLE_KEY}) });
 
 app.use((req,res)=>{
   if(req.path.startsWith('/api/'))return res.status(404).json({error:'Ruta no encontrada.'});
@@ -34,11 +31,7 @@ function enableNotificationSockets(server){
     if(new URL(request.url,'http://localhost').pathname!=='/api/notifications/live'){socket.destroy();return;}
     const allowed=new Set(['http://localhost:'+(server.address()?.port||3000),'http://127.0.0.1:'+(server.address()?.port||3000),'https://mrp4blomanzo.github.io']);
     if(request.headers.origin&&!allowed.has(request.headers.origin)){socket.destroy();return;}
-    sockets.handleUpgrade(request,socket,head,ws=>attachNotificationSocket(ws,{subscribe,authenticate:async token=>{
-      let claims;try{claims=jwt.verify(token,process.env.JWT_SECRET);}catch{return null;}
-      const r=await pool.query("SELECT id,session_version FROM users WHERE id=$1 AND active AND role IN ('admin','director')",[claims.id]);
-      return r.rows[0]&&Number(claims.ver||0)===r.rows[0].session_version?r.rows[0]:null;
-    }}));
+    sockets.handleUpgrade(request,socket,head,ws=>attachNotificationSocket(ws,{subscribe,authenticate:auth.socketAuthenticator()}));
   });
   server.on('close',()=>sockets.close());
 }

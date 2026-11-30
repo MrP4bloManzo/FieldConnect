@@ -1,7 +1,7 @@
 /* Authenticated WebSocket invalidations with reconnect and connection watchdog. */
 (function(root){
   'use strict';
-  root.createNotificationStream=function({url,token,onReady,onChange,onStatus,onUnauthorized}){
+  root.createNotificationStream=function({url,token,getToken,onReady,onChange,onStatus,onUnauthorized}){
     let socket=null,stopped=false,retry=null,heartbeat=null,watchdog=null,attempt=0,lastMessage=0;
     const status=value=>onStatus?.(value);
     function clearConnection(){root.clearInterval(heartbeat);root.clearTimeout(watchdog);heartbeat=null;watchdog=null;}
@@ -17,7 +17,7 @@
       try{ws=new root.WebSocket(url);}catch{schedule();return;}
       socket=ws;
       watchdog=root.setTimeout(()=>{if(socket===ws)ws.close();},20000);
-      ws.onopen=()=>{if(stopped||socket!==ws)return;lastMessage=Date.now();ws.send(JSON.stringify({type:'authenticate',token}));};
+      ws.onopen=async()=>{if(stopped||socket!==ws)return;lastMessage=Date.now();try{const credential=getToken?await getToken():token;if(stopped||socket!==ws)return;ws.send(JSON.stringify({type:'authenticate',token:credential}));}catch(err){if(err.status===401){stop();onUnauthorized?.();}else ws.close();}};
       ws.onmessage=event=>{
         if(stopped||socket!==ws)return;
         let message;try{message=JSON.parse(event.data);}catch{return;}

@@ -22,9 +22,10 @@ function createFetchRouter() {
       if(!body||typeof body!=='object'||Array.isArray(body))return Response.json({error:'El cuerpo debe ser un objeto.'},{status:400});
     }
     const match=route.pattern.exec(pathname);
-    const req={headers:Object.fromEntries(request.headers),body,query:Object.fromEntries(url.searchParams),params:Object.fromEntries(route.keys.map((key,i)=>[key,decodeURIComponent(match[i+1])]))};
+    const req={method:request.method,clientIp:request.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim()||'unknown',headers:Object.fromEntries(request.headers),body,query:Object.fromEntries(url.searchParams),params:Object.fromEntries(route.keys.map((key,i)=>[key,decodeURIComponent(match[i+1])]))};
     let status=200,response;
-    const res={ status(code) { status=code; return res; }, json(value) { response=Response.json(value,{status}); return res; } };
+    const responseHeaders=new Headers();
+    const res={ status(code) { status=code; return res; }, setHeader(key,value){responseHeaders.set(key,value);return res;},json(value) { response=Response.json(value,{status,headers:responseHeaders}); return res; } };
     const dispatch=async(index,err)=>{
       if(err) { if(errorHandler)return errorHandler(err,req,res,()=>{}); throw err; }
       const handler=route.handlers[index];

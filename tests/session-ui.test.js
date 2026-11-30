@@ -12,8 +12,8 @@ function browser(fetch){
 test('network and server failures preserve saved sessions and provide retry',async()=>{
   for(const fetch of [async()=>{throw new TypeError('offline');},async()=>({status:503,ok:false,json:async()=>({error:'Temporal'})})]){
     const {ctx,app,store}=browser(fetch);await vm.runInContext('boot()',ctx);
-    assert.equal(store.get('fc_token'),'saved-session');assert.match(app.innerHTML,/Reintentar/);assert.match(app.innerHTML,/Tu sesión se conserva/);
-    await vm.runInContext('boot()',ctx);assert.equal(store.get('fc_token'),'saved-session');
+    assert.equal(store.has('fc_token'),false);assert.equal(vm.runInContext('state.token',ctx),'cookie-session');assert.match(app.innerHTML,/Reintentar/);assert.match(app.innerHTML,/Tu sesión se conserva/);
+    await vm.runInContext('boot()',ctx);assert.equal(store.has('fc_token'),false);assert.equal(vm.runInContext('state.token',ctx),'cookie-session');
   }
 });
 test('only an authentication failure clears a saved session',async()=>{
@@ -23,7 +23,7 @@ test('only an authentication failure clears a saved session',async()=>{
 test('not-found and service failures get different recovery screens without clearing sessions',async()=>{
   for(const status of [404,403,503]){
     const {ctx,app,store}=browser(async()=>({status,ok:false,json:async()=>({error:'Servicio temporalmente no disponible'})}));
-    await vm.runInContext('boot()',ctx);assert.equal(store.get('fc_token'),'saved-session');
+    await vm.runInContext('boot()',ctx);assert.equal(store.has('fc_token'),false);assert.equal(vm.runInContext('state.token',ctx),'cookie-session');
     if(status===404){assert.match(app.innerHTML,/404/);assert.match(app.innerHTML,/No encontramos/);assert.ok(!app.innerHTML.includes('Reintentar'));}
     else if(status===403){assert.match(app.innerHTML,/No tienes acceso/);assert.ok(!app.innerHTML.includes('Reintentar'));}
     else{assert.match(app.innerHTML,/Reintentar/);assert.ok(!app.innerHTML.includes('feedback-code" aria-hidden="true">404'));}
@@ -39,7 +39,7 @@ test('a pending boot shows an accessible loading state until the request settles
 test('ticket loading failure after valid authentication keeps the session',async()=>{
   let calls=0;
   const {ctx,app,store}=browser(async()=>++calls===1?{status:200,ok:true,json:async()=>({user:{name:'Directivo',role:'director'}})}:{status:500,ok:false,json:async()=>({error:'Error temporal'})});
-  await vm.runInContext('boot()',ctx);assert.equal(store.get('fc_token'),'saved-session');assert.match(app.innerHTML,/Reintentar/);
+  await vm.runInContext('boot()',ctx);assert.equal(store.has('fc_token'),false);assert.equal(vm.runInContext('state.token',ctx),'cookie-session');assert.match(app.innerHTML,/Reintentar/);
 });
 test('ticket pages preserve filters and expose server totals instead of counting loaded cards',async()=>{
   const calls=[];
@@ -72,8 +72,14 @@ test('notification badge uses total unread count and notification content is esc
 test('temporary notification errors and late responses preserve session isolation',async()=>{
   const {ctx,store}=browser(async()=>{throw new TypeError('offline');});vm.runInContext("state.user={role:'director'};state.notifications={unread_count:3,notifications:[]}",ctx);
   await vm.runInContext('refreshNotifications({silent:true})',ctx);
-  assert.equal(store.get('fc_token'),'saved-session');assert.equal(vm.runInContext('state.notifications.unread_count',ctx),3);assert.match(vm.runInContext('state.notificationsError',ctx),/No se pudieron actualizar/);
+  assert.equal(store.has('fc_token'),false);assert.equal(vm.runInContext('state.token',ctx),'cookie-session');assert.equal(vm.runInContext('state.notifications.unread_count',ctx),3);assert.match(vm.runInContext('state.notificationsError',ctx),/No se pudieron actualizar/);
   let resolve;ctx.fetch=()=>new Promise(r=>{resolve=r;});const pending=vm.runInContext('refreshNotifications({silent:true})',ctx);
   vm.runInContext('logout(false)',ctx);resolve({status:200,ok:true,json:async()=>({unread_count:99,notifications:[]})});await pending;
   assert.equal(vm.runInContext('state.notifications',ctx),null);assert.equal(store.has('fc_token'),false);
+});
+test('browser requests send cookies and CSRF headers without persistent bearer credentials',async()=>{
+  let options;
+  const {ctx,store}=browser(async(url,opts)=>{options=opts;return {status:200,ok:true,json:async()=>({})};});
+  await vm.runInContext("api('/api/auth/me')",ctx);
+  assert.equal(store.has('fc_token'),false);assert.equal(options.credentials,'include');assert.equal(options.headers.Authorization,undefined);assert.equal(options.headers['X-FC-CSRF'],'1');assert.equal(options.headers['X-FC-Client'],'browser');
 });

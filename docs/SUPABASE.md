@@ -14,15 +14,15 @@ Las cuentas iniciales son `admin@fieldconnect.local` y `directivo@fieldconnect.l
 
 El correo se utiliza como identificador. Estas direcciones iniciales no reciben mensajes. Esta versión no incluye restablecimiento de contraseña por correo.
 
-Solo Administrador y Directivo pueden iniciar sesión. Ingenieros de apoyo e IDC se seleccionan desde un directorio independiente, sin login. No existe registro público de cuentas. Los intentos de login fallidos se limitan a diez por identificador durante quince minutos.
+Solo Administrador y Directivo pueden iniciar sesión. Ingenieros de apoyo e IDC se seleccionan desde un directorio independiente, sin login. No existe registro público de cuentas. Los intentos se limitan por conexión y por combinación conexión/correo, con esperas progresivas desde el quinto fallo. Los fallos desde otra conexión no bloquean globalmente el correo.
 
 ## Datos y seguridad
 
 El esquema `fieldconnect` conserva separadas las tablas anteriores de `public`. Contiene empresas, personal, tickets, eventos, notas, evidencias, cuentas y control de intentos de acceso. Las tablas tienen RLS habilitado y no permiten acceso directo desde el navegador.
 
-La función usa `SUPABASE_DB_URL`, disponible dentro del entorno de Supabase, para acceder a PostgreSQL. La firma de sesiones utiliza un secreto disponible únicamente en el servidor. La web recibe solamente la URL pública de la API; no contiene la contraseña PostgreSQL ni claves privilegiadas.
+La función usa `SUPABASE_DB_URL`, disponible dentro del entorno de Supabase, para acceder a PostgreSQL. Las sesiones usan credenciales aleatorias y PostgreSQL conserva únicamente sus hashes. La web recibe solamente la URL pública de la API; no contiene la contraseña PostgreSQL ni claves privilegiadas.
 
-La función comprueba su propio token JWT y vuelve a consultar en cada petición que la cuenta siga activa, tenga rol permitido y conserve la versión de sesión. Por ello la validación de JWT del gateway de Supabase está desactivada y la autenticación se realiza dentro de la función. Esto también permite recibir la petición inicial de login sin sesión.
+La función comprueba su propia sesión opaca, su vencimiento y revocación, y vuelve a consultar que la cuenta siga activa, tenga rol permitido y conserve su versión de sesión. La validación de JWT del gateway está desactivada porque la autenticación se realiza dentro de la función. Esto también permite recibir la petición inicial de login sin sesión.
 
 El SITE ID se genera atómicamente por empresa (`000001`, `000002`, etc.). La combinación empresa/SITE ID es única y queda fija. El folio global del ticket es independiente. El ID de acceso / folio de entrada lo captura el usuario.
 
@@ -60,15 +60,19 @@ Los controladores de API se comparten entre Express y Supabase:
 
 Para cambiar la API, ejecuta `npm run build:edge`, pasa las pruebas y despliega `fieldconnect-api` en el mismo proyecto usando el conector o CLI de Supabase. El despliegue de la API se realiza por separado del workflow de Pages. Al usar el conector indica `index.ts` como entrada, `deno.json` como import map y conserva la autenticación propia del código.
 
-Para habilitar avisos en tiempo real en una instalación existente, aplica el bloque `-- Transactional, private invalidations` de `src/schema.sql` en el esquema de la aplicación antes de desplegar la API. El disparador usa `realtime.send` sobre un canal **privado** por cuenta y no modifica las políticas de `realtime.messages` ni expone las tablas de la aplicación. El backend se suscribe con su clave privada y valida el JWT y la versión de sesión propia. El navegador envía ese JWT en el primer mensaje WebSocket, nunca en la URL. Las conexiones se renuevan antes del límite de ejecución de Edge y recuperan el estado mediante la API. Los latidos comprueban la sesión; no consultan la bandeja por minuto.
+Para habilitar avisos en tiempo real en una instalación existente, aplica el bloque `-- Transactional, private invalidations` de `src/schema.sql` en el esquema de la aplicación antes de desplegar la API. El disparador usa `realtime.send` sobre un canal **privado** por cuenta y no modifica las políticas de `realtime.messages` ni expone las tablas de la aplicación. El backend se suscribe con su clave privada y valida la sesión y su versión. El navegador obtiene un ticket de 45 segundos y un solo uso, limitado a WebSocket, y lo envía en el primer mensaje WebSocket, nunca en la URL. Las conexiones se renuevan antes del límite de ejecución de Edge y recuperan el estado mediante la API. Los latidos comprueban la sesión; no consultan la bandeja por minuto.
 
 ## Ejecución local con Express
 
 1. Ejecuta `npm ci`.
-2. Copia `.env.example` a `.env` y configura la conexión **Session pooler** del panel, `DATABASE_SCHEMA=fieldconnect`, TLS y un secreto JWT de 32+ caracteres.
+2. Copia `.env.example` a `.env` y configura la conexión **Session pooler** del panel, `DATABASE_SCHEMA=fieldconnect`, TLS y las variables privadas de Storage/Realtime.
 3. Si necesitas inicializar una instalación nueva, ejecuta `npm run db:init`; `npm run db:demo` carga datos ficticios de manera opcional.
 4. Inicia con `npm start` y abre `http://localhost:3000`.
 
 No es necesario configurar `.env` para utilizar la web publicada. La API desplegada usa el entorno privado de Supabase. [Conexiones PostgreSQL](https://supabase.com/docs/guides/database/connecting-to-postgres) y [variables de Edge Functions](https://supabase.com/docs/guides/functions/secrets).
 
 `npm test` verifica migraciones, permisos, sesiones, numeración, asignaciones y cierre. `node scripts/smoke-live.js` realiza una prueba con un ticket ficticio en la base real y guarda el resultado en `.local/smoke-result.json`; necesita los accesos privados del equipo de despliegue.
+
+La actualización de seguridad añade el bloque `-- Session revocation` de `src/schema.sql`; aplícalo antes de desplegar. Las cookies del navegador son `HttpOnly`, `Secure`, `SameSite=None` y `Partitioned` para permitir la web de Pages con la API de Supabase. Se requieren un navegador actualizado y cookies habilitadas. Las peticiones incluyen credenciales, origen permitido y cabecera CSRF. Las credenciales de versiones anteriores dejan de aceptarse y se eliminan de localStorage al abrir la nueva interfaz. `POST /api/auth/logout` revoca la sesión actual, sin cerrar otros dispositivos. Los clientes API pueden obtener una credencial Bearer opaca al iniciar sesión sin la cabecera de cliente de navegador.
+
+`POST /api/tickets` exige `Idempotency-Key` UUID. La clave queda asociada al usuario y al hash del cuerpo; reintentar devuelve el ticket original, y cambiar el cuerpo con la misma clave devuelve 409. Las subidas registran un diario privado antes de contactar Storage y abren la transacción corta después de subir. Los objetos huérfanos se reconcilian en segundo plano al entrar el directivo y tras cargas; si no hay actividad, se limpian en el siguiente uso del panel. Nunca se eliminan objetos referenciados, incluso si se pierde la confirmación de COMMIT.

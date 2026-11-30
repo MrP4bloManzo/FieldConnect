@@ -1,12 +1,12 @@
 import postgres from 'postgres';
 import bcrypt from 'bcryptjs';
-import { SignJWT, jwtVerify } from 'jose';
 import registerApi from './shared/api.js';
 import createFetchRouter from './shared/fetch-router.js';
 import analytics from './shared/analytics.js';
 import createEvidenceStorage from './shared/evidence-storage.js';
 import { createClient } from '@supabase/supabase-js';
 import notificationLive from './shared/notification-live.js';
+import createSessionAuth from './shared/session-auth.js';
 
 const sql=postgres(Deno.env.get('SUPABASE_DB_URL')!,{
   max:1,prepare:false,idle_timeout:20,connect_timeout:10,
@@ -17,34 +17,20 @@ const query=(client:any)=>async(text:string,params:unknown[]=[])=>{
   return {rows:Array.from(rows),rowCount:rows.count};
 };
 const pool={query:query(sql),async connect(){const client=await sql.reserve();return {query:query(client),release:()=>client.release()};}};
-const secret=Deno.env.get('JWT_SECRET') || Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || Object.values(JSON.parse(Deno.env.get('SUPABASE_SECRET_KEYS') || '{}'))[0];
-if(!secret)throw new Error('Missing server signing secret');
-const key=new TextEncoder().encode(String(secret));
-const jwt={
-  async sign(payload:any){return await new SignJWT(payload).setProtectedHeader({alg:'HS256'}).setIssuedAt().setIssuer('fieldconnect').setAudience('fieldconnect-web').setExpirationTime('8h').sign(key);},
-  async verify(token:string){
-    try{return (await jwtVerify(token,key,{algorithms:['HS256'],issuer:'fieldconnect',audience:'fieldconnect-web'})).payload;}
-    catch {const e=new Error('Invalid token');e.name='JsonWebTokenError';throw e;}
-  },
-};
+const allowedOrigins=new Set(['https://mrp4blomanzo.github.io','http://localhost:3000','http://127.0.0.1:4173']);
+const auth=createSessionAuth({pool,randomUUID:()=>crypto.randomUUID(),digest:async(value:string)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)))).map(n=>n.toString(16).padStart(2,'0')).join(''),secureCookies:true,allowedOrigins:[...allowedOrigins]});
 const router=createFetchRouter();
 const storageKey=Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || Object.values(JSON.parse(Deno.env.get('SUPABASE_SECRET_KEYS') || '{}'))[0];
 const storage=createEvidenceStorage({baseUrl:Deno.env.get('SUPABASE_URL'),apiKey:storageKey});
 const subscribeNotifications=notificationLive.createNotificationSubscription(createClient,Deno.env.get('SUPABASE_URL'),storageKey);
-const authenticateLive=async(token:string)=>{
-  let claims:any;
-  try{claims=await jwt.verify(token);}catch{return null;}
-  const r=await pool.query("SELECT id,session_version FROM users WHERE id=$1 AND active AND role IN ('admin','director')",[claims.id]);
-  return r.rows[0]&&Number(claims.ver||0)===r.rows[0].session_version?r.rows[0]:null;
-};
-registerApi(router,{pool,jwt,bcrypt,analytics,storage,jwtSecret:'runtime-managed',randomUUID:()=>crypto.randomUUID(),jsonParam:(value:unknown)=>sql.json(value)});
-const allowedOrigins=new Set(['https://mrp4blomanzo.github.io','http://localhost:3000','http://127.0.0.1:4173']);
+registerApi(router,{pool,auth,bcrypt,analytics,storage,randomUUID:()=>crypto.randomUUID(),defer:(task:Promise<unknown>)=>EdgeRuntime.waitUntil(task.catch(()=>console.error('Background reconciliation failed'))),jsonParam:(value:unknown)=>sql.json(value)});
 
 Deno.serve(async(request:Request)=>{
   const origin=request.headers.get('origin');
   const headers={
     'Access-Control-Allow-Origin':origin&&allowedOrigins.has(origin)?origin:'https://mrp4blomanzo.github.io',
-    'Access-Control-Allow-Headers':'authorization,content-type',
+    'Access-Control-Allow-Headers':'authorization,content-type,idempotency-key,x-fc-client,x-fc-csrf',
+    'Access-Control-Allow-Credentials':'true',
     'Access-Control-Allow-Methods':'GET,POST,PUT,PATCH,DELETE,OPTIONS',
     'Vary':'Origin','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
   };
@@ -59,7 +45,7 @@ Deno.serve(async(request:Request)=>{
     // Keep the worker alive while connected, and reconnect before its time limit.
     EdgeRuntime.waitUntil(finished);
     socket.addEventListener('close',()=>closed());
-    notificationLive.attachNotificationSocket(socket,{authenticate:authenticateLive,subscribe:subscribeNotifications});
+    notificationLive.attachNotificationSocket(socket,{authenticate:auth.socketAuthenticator(),subscribe:subscribeNotifications});
     return response;
   }
   try {
