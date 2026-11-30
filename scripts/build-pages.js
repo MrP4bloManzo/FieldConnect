@@ -9,7 +9,7 @@ for(const [source,target] of [['jspdf/dist/jspdf.umd.min.js','jspdf.umd.min.js']
 fs.mkdirSync(path.join(root,'dist'),{recursive:true});
 fs.cpSync(path.join(root,'public'),path.join(root,'dist'),{recursive:true});
 // Keep the existing branch-based Pages entrypoint functional as well.
-for(const name of ['index.html','404.html','app.js','styles.css','config.js','analytics.js','report-pdf.js','fieldconnect-redesign.css']) {
+for(const name of ['index.html','404.html','app.js','notification-stream.js','styles.css','config.js','analytics.js','report-pdf.js','fieldconnect-redesign.css']) {
   fs.copyFileSync(path.join(root,'public',name),path.join(root,name));
 }
 fs.cpSync(vendor,path.join(root,'vendor'),{recursive:true});

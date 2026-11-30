@@ -119,3 +119,22 @@ CREATE TABLE IF NOT EXISTS notifications (
 CREATE INDEX IF NOT EXISTS notifications_user_history ON notifications(user_id,id DESC);
 CREATE INDEX IF NOT EXISTS notifications_user_unread ON notifications(user_id,id DESC) WHERE read_at IS NULL;
 ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
+
+-- Transactional, private invalidations. No ticket or personnel data is broadcast.
+CREATE OR REPLACE FUNCTION notify_notification_change() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
+BEGIN
+  IF TG_OP='UPDATE' AND NEW.read_at IS NOT DISTINCT FROM OLD.read_at THEN RETURN NULL; END IF;
+  IF pg_catalog.to_regprocedure('realtime.send(jsonb,text,text,boolean)') IS NOT NULL THEN
+    PERFORM realtime.send('{}'::jsonb,'changed','fieldconnect:notifications:'||NEW.user_id::text,true);
+  END IF;
+  RETURN NULL;
+END;
+$$;
+REVOKE ALL ON FUNCTION notify_notification_change() FROM PUBLIC;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger WHERE tgname='notification_live_change' AND tgrelid='notifications'::regclass) THEN
+    CREATE TRIGGER notification_live_change AFTER INSERT OR UPDATE OF read_at ON notifications
+    FOR EACH ROW EXECUTE FUNCTION notify_notification_change();
+  END IF;
+END $$;

@@ -314,6 +314,7 @@ test('migration, catalogs, tracking and the two authorized logins',async t=>{
       const inbox=()=>api('/api/notifications','GET',null,admin.token);
       const reminder=data=>data.notifications.find(n=>n.ticket_id===ticketId&&n.kind==='due_soon');
       const first=reminder(await inbox());assert.ok(first);assert.equal(first.overdue,false);
+      const timing=await inbox();assert.ok(Date.parse(timing.next_refresh_at)>Date.parse(timing.server_time));assert.ok(Date.parse(timing.next_refresh_at)<=Date.parse(made.ticket.scheduled_at));
       await api('/api/notifications/'+first.id+'/read','PATCH',{},admin.token);
       assert.ok(reminder(await inbox()).read_at);assert.equal(reminder(await inbox()).id,first.id);
       await db.query("UPDATE tickets SET scheduled_at=NOW()+INTERVAL '48 hours' WHERE id=$1",[ticketId]);assert.equal(reminder(await inbox()),undefined);

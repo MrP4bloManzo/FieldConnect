@@ -56,6 +56,9 @@ app.get('/api/notifications',authenticate,asyncRoute(async(req,res)=>{
     ), page AS (SELECT * FROM visible WHERE ($2::bigint IS NULL OR id<$2) AND (NOT $3::boolean OR read_at IS NULL) ORDER BY id DESC LIMIT 51)
     SELECT (SELECT COUNT(*)::int FROM visible WHERE read_at IS NULL) AS unread_count,
       (SELECT MAX(id)::text FROM visible) AS latest_id,
+      NOW() AS server_time,
+      (SELECT MIN(boundary) FROM tickets t CROSS JOIN LATERAL (VALUES (t.scheduled_at-INTERVAL '24 hours'),(t.scheduled_at)) AS deadlines(boundary)
+        WHERE t.status NOT IN ('completed','cancelled') AND boundary>NOW()) AS next_refresh_at,
       COALESCE((SELECT json_agg(to_jsonb(p)||jsonb_build_object('id',p.id::text,'ticket_id',p.ticket_id::text) ORDER BY p.id DESC) FROM page p),'[]'::json) AS notifications`,[req.user.id,req.query.before||null,req.query.unread==='true']);
     await c.query('COMMIT');
     const data=r.rows[0],items=data.notifications.slice(0,50);

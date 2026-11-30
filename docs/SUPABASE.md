@@ -54,10 +54,13 @@ Los controladores de API se comparten entre Express y Supabase:
 
 - `src/api.js`: reglas y endpoints.
 - `src/fetch-router.js`: adaptación a solicitudes Fetch.
+- `src/notification-live.js`: autenticación del WebSocket y suscripción privada a Broadcast; requiere `SUPABASE_URL` y la clave privada del servidor.
 - `npm run build:edge`: actualiza las copias ESM dentro de la función.
 - `supabase/functions/fieldconnect-api/index.ts`: PostgreSQL, sesiones y CORS del entorno remoto.
 
 Para cambiar la API, ejecuta `npm run build:edge`, pasa las pruebas y despliega `fieldconnect-api` en el mismo proyecto usando el conector o CLI de Supabase. El despliegue de la API se realiza por separado del workflow de Pages. Al usar el conector indica `index.ts` como entrada, `deno.json` como import map y conserva la autenticación propia del código.
+
+Para habilitar avisos en tiempo real en una instalación existente, aplica el bloque `-- Transactional, private invalidations` de `src/schema.sql` en el esquema de la aplicación antes de desplegar la API. El disparador usa `realtime.send` sobre un canal **privado** por cuenta y no modifica las políticas de `realtime.messages` ni expone las tablas de la aplicación. El backend se suscribe con su clave privada y valida el JWT y la versión de sesión propia. El navegador envía ese JWT en el primer mensaje WebSocket, nunca en la URL. Las conexiones se renuevan antes del límite de ejecución de Edge y recuperan el estado mediante la API. Los latidos comprueban la sesión; no consultan la bandeja por minuto.
 
 ## Ejecución local con Express
 

@@ -9,7 +9,7 @@
     "dev": "node --watch src/server.js",
     "db:init": "node src/init-db.js",
     "db:demo": "node src/init-db.js --demo",
-    "test": "node --test tests/database.test.js tests/fetch-router.test.js tests/session-ui.test.js tests/evidence-storage.test.js tests/report-pdf.test.js",
+    "test": "node --test tests/database.test.js tests/fetch-router.test.js tests/session-ui.test.js tests/notification-live.test.js tests/evidence-storage.test.js tests/report-pdf.test.js",
     "build:web": "node scripts/build-pages.js",
     "build:edge": "node scripts/build-edge.js"
   },
@@ -17,6 +17,7 @@
     "node": ">=20"
   },
   "dependencies": {
+    "@supabase/supabase-js": "2.119.2",
     "bcryptjs": "^2.4.3",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
@@ -24,7 +25,8 @@
     "jsonwebtoken": "^9.0.2",
     "jspdf": "4.2.1",
     "jspdf-autotable": "5.0.9",
-    "pg": "^8.13.1"
+    "pg": "^8.13.1",
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.0"
