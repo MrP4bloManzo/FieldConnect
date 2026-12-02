@@ -82,7 +82,7 @@ async function personnelEvent(c,actor,type,id,before,after,credentialChanged=fal
   if(JSON.stringify(before)===JSON.stringify(after)&&!credentialChanged)return;
   await c.query('INSERT INTO personnel_events(actor_id,actor_name,actor_role,target_type,target_id,action,before_data,after_data,credential_changed) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',[actor.id,actor.name,actor.role,type,id,action,jsonParam(before),jsonParam(after),credentialChanged]);
 }
-const ticketSelect = "SELECT t.*, creator.name AS creator_name, logistics.name AS logistics_owner_name, idc.name AS idc_owner_name, " +
+const ticketSelect = "SELECT t.*, t.xmin::text AS edit_version, creator.name AS creator_name, logistics.name AS logistics_owner_name, idc.name AS idc_owner_name, " +
   "ARRAY(SELECT state_name FROM employee_coverage WHERE employee_id=t.idc_owner ORDER BY state_name) AS idc_coverage_states " +
   "FROM tickets t LEFT JOIN users creator ON creator.id=t.created_by " +
   "LEFT JOIN employees logistics ON logistics.id=t.logistics_owner LEFT JOIN employees idc ON idc.id=t.idc_owner";
@@ -412,6 +412,7 @@ app.post("/api/tickets", authenticate, roles(ADMIN,DIRECTOR), asyncRoute(async (
   if (amounts.some((n) => !Number.isFinite(n) || n < 0)) return res.status(400).json({ error: "Los importes deben ser números no negativos." });
   let scheduledAt = null;
   if (b.scheduled_at) {
+    if(typeof b.scheduled_at!=='string'||!/(Z|[+-]\d{2}:\d{2})$/.test(b.scheduled_at))throw inputError('La programación debe incluir zona horaria.');
     scheduledAt = new Date(b.scheduled_at);
     if (Number.isNaN(scheduledAt.getTime())) return res.status(400).json({ error: "La fecha programada no es válida." });
   }
@@ -445,6 +446,64 @@ app.post("/api/tickets", authenticate, roles(ADMIN,DIRECTOR), asyncRoute(async (
     await c.query("ROLLBACK");
     throw err;
   } finally { c.release(); }
+}));
+
+// The row version is opaque and changes on every PostgreSQL update, including
+// status/checklist changes. No schema migration or timestamp rounding is needed.
+app.patch('/api/tickets/:id',authenticate,roles(ADMIN,DIRECTOR),asyncRoute(async(req,res)=>{
+  if(!/^[1-9]\d{0,17}$/.test(req.params.id))throw inputError('Ticket inválido.');
+  const b=req.body||{};
+  const texts=['project','service_type','site_name','region','address','contact_name','contact_phone','access_instructions','scope','activities','tools','materials','prerequisites','technical_notes','financial_notes','access_folio'];
+  const amounts=['agreed_amount','travel_expenses','other_expenses'];
+  const owners=['logistics_owner','idc_owner'];
+  const fields=[...texts,...amounts,...owners,'scheduled_at','priority','payment_status','service_state'];
+  if(Object.keys(b).some(k=>!fields.includes(k)&&!['reason','edit_version'].includes(k)))throw inputError('La solicitud contiene campos no editables.');
+  if(!required(b.reason)||b.reason.length>2000)throw inputError('Indica el motivo del cambio (máximo 2000 caracteres).');
+  if(typeof b.edit_version!=='string'||!/^\d+$/.test(b.edit_version))throw inputError('Vuelve a abrir el ticket para obtener su versión actual.');
+  const patch={};
+  for(const key of fields){
+    if(!Object.hasOwn(b,key))continue;
+    const value=b[key];
+    if(texts.includes(key)){
+      if(typeof value!=='string'||value.length>5000||(['project','service_type','site_name','region','address','scope','access_folio'].includes(key)&&!value.trim()))throw inputError('Revisa el campo '+key+'.');
+      patch[key]=value.trim();
+    }else if(amounts.includes(key)){
+      if(typeof value!=='number'||!Number.isFinite(value)||value<0||value>9999999999.99)throw inputError('Importe inválido.');
+      patch[key]=Math.round((value+Number.EPSILON)*100)/100;
+    }else if(owners.includes(key)){
+      if(!/^[1-9]\d{0,17}$/.test(String(value)))throw inputError('Selecciona personal válido.');patch[key]=String(value);
+    }else if(key==='scheduled_at'){
+      if(value!==null&&(typeof value!=='string'||!/(Z|[+-]\d{2}:\d{2})$/.test(value)||Number.isNaN(Date.parse(value))))throw inputError('La programación debe incluir zona horaria.');
+      patch[key]=value===null?null:new Date(value).toISOString();
+    }else{
+      const allowed=key==='priority'?['low','normal','high','urgent']:key==='payment_status'?['pending','partial','paid','not_applicable']:null;
+      if(allowed?!allowed.includes(value):typeof value!=='string'||!value.trim())throw inputError('Valor inválido para '+key+'.');
+      patch[key]=value;
+    }
+  }
+  if(!Object.keys(patch).length)throw inputError('No hay campos para actualizar.');
+  const c=await pool.connect();
+  try{
+    await c.query('BEGIN');
+    const old=(await c.query('SELECT *,xmin::text AS edit_version FROM tickets WHERE id=$1 FOR UPDATE',[req.params.id])).rows[0];
+    if(!old){await c.query('ROLLBACK');return res.status(404).json({error:'Ticket no encontrado.'});}
+    if(['completed','cancelled'].includes(old.status)){await c.query('ROLLBACK');return res.status(409).json({error:'Los tickets cerrados no se pueden editar.'});}
+    if(old.edit_version!==b.edit_version){await c.query('ROLLBACK');return res.status(409).json({error:'Otra persona modificó el ticket. Conserva tus datos y vuelve a abrir el detalle antes de editar.'});}
+    for(const key of owners){
+      if(!Object.hasOwn(patch,key)||String(old[key])===patch[key])continue;
+      const person=(await c.query('SELECT id FROM employees WHERE id=$1 AND kind=$2 AND active FOR SHARE',[patch[key],key==='idc_owner'?'idc':'logistics'])).rows[0];
+      if(!person)throw inputError('El personal reasignado debe estar activo y tener el perfil correcto.');
+    }
+    if(Object.hasOwn(patch,'service_state')&&!(await c.query('SELECT name FROM mexico_states WHERE name=$1',[patch.service_state])).rows.length)throw inputError('Selecciona un estado de México válido.');
+    const normalize=(key,value)=>key==='scheduled_at'?(value?new Date(value).toISOString():null):amounts.includes(key)?Number(value):value==null?null:String(value);
+    const before={},after={};
+    for(const key of Object.keys(patch))if(normalize(key,old[key])!==normalize(key,patch[key])){before[key]=old[key];after[key]=patch[key];}
+    if(!Object.keys(after).length){await c.query('ROLLBACK');return res.json({message:'Sin cambios en el ticket.'});}
+    const keys=Object.keys(after);
+    await c.query('UPDATE tickets SET '+keys.map((key,i)=>key+'=$'+(i+1)).join(',')+',updated_at=NOW() WHERE id=$'+(keys.length+1),[...keys.map(k=>after[k]),old.id]);
+    await event(c,old.id,req.user.id,'ticket_updated',{reason:b.reason.trim(),before,after});
+    await c.query('COMMIT');res.json({message:'Ticket actualizado. El cambio quedó registrado en el historial.'});
+  }catch(err){await c.query('ROLLBACK');throw err;}finally{c.release();}
 }));
 
 app.get("/api/tickets/:id", authenticate, asyncRoute(async (req, res) => {
