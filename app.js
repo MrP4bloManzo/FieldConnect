@@ -18,11 +18,53 @@ const canManage = () => ["admin","director"].includes(state.user?.role);
 const hasPermission = key => state.user?.permissions?.includes(key)===true;
 const PRIORITY = { low:"Baja", normal:"Normal", high:"Alta", urgent:"Urgente" };
 const SATISFACTION = { satisfied:"Satisfecho", neutral:"Neutral", unsatisfied:"Insatisfecho" };
-const TICKET_EVENTS = {ticket_created:'Ticket creado',ticket_released:'Coordinación completada',status_changed:'Estado actualizado',checklist_updated:'Lista de verificación actualizada',note_added:'Nota agregada',evidence_added:'Evidencia agregada',evidence_uploaded:'Archivo de evidencia cargado',satisfaction_updated:'Evaluación de satisfacción actualizada'};
+const TICKET_EVENTS = {ticket_updated:'Ticket editado / reprogramado / reasignado',ticket_created:'Ticket creado',ticket_released:'Coordinación completada',status_changed:'Estado actualizado',checklist_updated:'Lista de verificación actualizada',note_added:'Nota agregada',evidence_added:'Evidencia agregada',evidence_uploaded:'Archivo de evidencia cargado',satisfaction_updated:'Evaluación de satisfacción actualizada'};
 const ticketEventLabel = type => Object.hasOwn(TICKET_EVENTS,type)?TICKET_EVENTS[type]:'Movimiento registrado';
 const coverageText = x => Array.isArray(x)&&x.length ? x.join(" · ") : "Cobertura por definir";
 const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
-const fmtDate = (v) => v ? new Date(v).toLocaleString("es-MX", { dateStyle:"medium", timeStyle:"short" }) : "Sin programar";
+const SERVICE_TIMEZONE='America/Mexico_City';
+const fmtDate = (v) => v ? new Date(v).toLocaleString("es-MX", { dateStyle:"medium", timeStyle:"short",timeZone:SERVICE_TIMEZONE })+' (CDMX)' : "Sin programar";
+function mexicoInput(value){
+  if(!value)return '';
+  const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:SERVICE_TIMEZONE,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(value)).map(p=>[p.type,p.value]));
+  return parts.year+'-'+parts.month+'-'+parts.day+'T'+parts.hour+':'+parts.minute;
+}
+function mexicoInstant(value){
+  if(!value)return null;
+  if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value))throw new Error('Indica una fecha y hora válida en Ciudad de México.');
+  const wall=Date.parse(value+'Z');let instant=wall;
+  for(let i=0;i<4;i++)instant+=wall-Date.parse(mexicoInput(instant)+'Z');
+  if(!Number.isFinite(instant)||mexicoInput(instant)!==value)throw new Error('La fecha y hora no existe en Ciudad de México.');
+  return new Date(instant).toISOString();
+}
+const formBaselines=new WeakMap();
+function formSnapshot(form){return JSON.stringify(Array.from(form.elements).filter(x=>x.name).map(x=>[x.name,x.type==='file'?Array.from(x.files).map(f=>[f.name,f.size,f.lastModified]):['checkbox','radio'].includes(x.type)?x.checked:x.value]));}
+function rememberForms(modal){modal.querySelectorAll('form').forEach(f=>formBaselines.set(f,formSnapshot(f)));}
+function dirtyForms(except){const m=document.getElementById('modal-backdrop');return m?Array.from(m.querySelectorAll('form')).filter(f=>f!==except&&formBaselines.has(f)&&formBaselines.get(f)!==formSnapshot(f)):[];}
+function allowDiscard(except){return !dirtyForms(except).length||window.confirm('Hay cambios sin guardar. ¿Quieres descartarlos y continuar?');}
+function closeModal(){const m=document.getElementById('modal-backdrop');if(!m)return;if(m.querySelector('[aria-busy="true"]'))return toast('Espera a que termine el guardado.',true);if(allowDiscard()){m.remove();modalReturnFocus?.focus();}}
+let modalReturnFocus=null;
+if(window.addEventListener)window.addEventListener('beforeunload',e=>{if(dirtyForms().length){e.preventDefault();e.returnValue='';}});
+// Guard actions before any delegated handler can replace the current dialog.
+document.addEventListener('click',e=>{
+  const button=e.target.closest('button');if(!button||!document.getElementById('modal-backdrop'))return;
+  const act=button.dataset.act;
+  if(act==='close-modal')return;
+  if((act||['logout','new-ticket','refresh'].includes(button.id))&&!['clear-evidence-file','preview-evidence','notifications-read-all','notification-read','notifications-more','notifications-refresh'].includes(act)){
+    if(document.getElementById('modal-backdrop').querySelector('[aria-busy="true"]')||!allowDiscard()){e.preventDefault();e.stopImmediatePropagation();}
+  }
+},true);
+document.addEventListener('submit',e=>{if(e.target.closest('#modal-backdrop')&&!allowDiscard(e.target)){e.preventDefault();e.stopImmediatePropagation();}},true);
+document.addEventListener('keydown',e=>{
+  const m=document.getElementById('modal-backdrop');if(!m)return;
+  if(e.key==='Escape'){e.preventDefault();closeModal();}
+  if(e.key==='Tab'){
+    const items=Array.from(m.querySelectorAll('button,input,select,textarea,a[href]')).filter(x=>!x.disabled&&x.getClientRects().length);
+    const first=items[0],last=items[items.length-1];
+    if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}
+    else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}
+  }
+});
 const money = (v) => new Intl.NumberFormat("es-MX", { style:"currency", currency:"MXN" }).format(Number(v || 0));
 function loadingMarkup(message,skeleton=false){
   return '<div class="loading-state" role="status" aria-live="polite"><span class="loading-ring" aria-hidden="true"></span><strong>'+esc(message)+'</strong><span>Un momento, por favor.</span></div>'+(skeleton?'<div class="loading-skeletons" aria-hidden="true">'+Array.from({length:3},()=>'<div class="skeleton-card"><i></i><i></i><i></i></div>').join('')+'</div>':'');
@@ -43,8 +85,9 @@ function networkActivity(delta){
 }
 function busyButton(button){
   if(!button)return ()=>{};
+  const form=button.form,wasInert=form?.inert;if(form)form.inert=true;
   const disabled=button.disabled;button.disabled=true;button.classList.add('is-loading');button.setAttribute('aria-busy','true');
-  return ()=>{button.classList.remove('is-loading');button.removeAttribute('aria-busy');button.disabled=disabled;};
+  return ()=>{button.classList.remove('is-loading');button.removeAttribute('aria-busy');button.disabled=disabled;if(form)form.inert=wasInert;};
 }
 
 function toast(message, bad) {
@@ -185,27 +228,30 @@ async function refresh(options={}) {
 }
 function showModal(title, html) {
   const old = document.getElementById("modal-backdrop");
+  if(!old)modalReturnFocus=document.activeElement;
   if (old) old.remove();
   const el = document.createElement("div");
   el.id = "modal-backdrop";
   el.className = "modal-backdrop";
-  el.innerHTML = '<section class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h2>' + esc(title) +
+  el.innerHTML = '<section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-head"><h2 id="modal-title">' + esc(title) +
     '</h2><button class="quiet" data-act="close-modal" aria-label="Cerrar">✕</button></div>' + html + '</section>';
   document.body.appendChild(el);
-  el.addEventListener("click", (e) => { if (e.target === el) el.remove(); });
+  rememberForms(el);
+  el.addEventListener("click", (e) => { if (e.target === el) closeModal(); });
+  el.querySelector('input:not([readonly]),select,textarea,button')?.focus();
   return el;
 }
-async function createTicketModal() {
+async function createTicketModal(ticket=null) {
   let catalogs;
   try { catalogs=await api("/api/catalogs");state.catalogs=catalogs; } catch(err) { return toast(err.message,true); }
-  const select=(name,label,rows)=>'<label>'+label+' *<select name="'+name+'" required><option value="">Selecciona del catálogo</option>'+rows.filter(x=>x.active).map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name+(x.kind==='idc'?' — '+coverageText(x.coverage_states):''))+'</option>').join('')+'</select></label>';
+  const select=(name,label,rows)=>'<label>'+label+' *<select name="'+name+'" required><option value="">Selecciona del catálogo</option>'+rows.filter(x=>x.active||String(x.id)===String(ticket?.[name])).map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name+(!x.active?' (baja; asignación actual)':'')+(x.kind==='idc'?' — '+coverageText(x.coverage_states):''))+'</option>').join('')+'</select></label>';
 
-  showModal("Crear servicio / ticket", '<form id="ticket-form"><div class="form-grid">' +
+  const modal=showModal(ticket?'Editar / reprogramar / reasignar ticket':"Crear servicio / ticket", '<form id="ticket-form"><div class="form-grid">' +
     '<label>Empresa *<input name="client" required maxlength="200" placeholder="Escribe el nombre de la empresa" autocomplete="organization"></label><label>ID de acceso / folio de entrada *<input name="access_folio" required></label><label>Proyecto *<input name="project" required></label>' +
     '<label>SITE ID<input value="Se genera al guardar" readonly><small>Consecutivo automático por empresa</small></label>'+select("logistics_owner","Ing. de base de proyecto / apoyo",catalogs.employees.filter(x=>x.kind==="logistics"))+select("idc_owner","IDC asignado y cobertura",catalogs.employees.filter(x=>x.kind==="idc"))+'<p class="span-2 coverage-hint" id="ticket-coverage">Selecciona un IDC para consultar sus estados de cobertura.</p><label>Estado del servicio *<select name="service_state" required><option value="">Selecciona un estado de México</option>'+catalogs.states.map(x=>'<option>'+esc(x.name)+'</option>').join('')+'</select></label><label>Tipo de servicio *<input name="service_type" required></label>' +
     '<label>Nombre del sitio *<input name="site_name" required></label><label>Ciudad o región *<input name="region" required></label>' +
     '<label class="span-2">Domicilio operativo *<input name="address" required></label><label>Contacto<input name="contact_name"></label>' +
-    '<label>Teléfono<input name="contact_phone"></label><label>Fecha y hora programada<input type="datetime-local" name="scheduled_at"></label>' +
+    '<label>Teléfono<input name="contact_phone"></label><label>Fecha y hora programada (CDMX)<input type="datetime-local" name="scheduled_at"><small>Hora del Centro de México · America/Mexico_City. Deja vacío para quitar la programación.</small></label>' +
     '<label>Prioridad<select name="priority"><option value="normal">Normal</option><option value="low">Baja</option><option value="high">Alta</option><option value="urgent">Urgente</option></select></label>' +
     '<label class="span-2">Instrucciones de acceso<textarea name="access_instructions"></textarea></label>' +
     '<label class="span-2">Alcance del servicio *<textarea name="scope" required></textarea></label>' +
@@ -218,6 +264,18 @@ async function createTicketModal() {
     '<label>Estado de pago<select name="payment_status"><option value="pending">Pendiente</option><option value="partial">Parcial</option><option value="paid">Pagado</option><option value="not_applicable">No aplica</option></select></label>' +
     '<label class="span-2">Observaciones económicas<textarea name="financial_notes"></textarea></label></div><p class="error" id="form-error"></p>' +
     '<div class="form-actions"><button type="button" class="quiet" data-act="close-modal">Cancelar</button><button class="primary" type="submit">Crear ticket</button></div></form>');
+  const form=modal.querySelector('form');
+  if(ticket){
+    form.id='ticket-edit-form';modal.dataset.ticketId=ticket.id;form.dataset.editVersion=ticket.edit_version;
+    for(const input of form.elements)if(input.name&&Object.hasOwn(ticket,input.name))input.value=input.name==='scheduled_at'?mexicoInput(ticket.scheduled_at):(ticket[input.name]??'');
+    form.elements.client.readOnly=true;
+    if(!ticket.service_state)form.elements.service_state.required=false;
+    form.querySelector('input[readonly]:not([name])').value=ticket.site_id;
+    form.querySelector('[type="submit"]').textContent='Guardar cambios';
+    form.querySelector('.form-actions').insertAdjacentHTML('beforebegin','<label>Motivo del cambio *<textarea name="reason" required maxlength="2000" placeholder="Explica la corrección, reprogramación o reasignación"></textarea></label><p class="tiny">Empresa, folio y SITE ID se conservan. Los cambios quedan en el historial con autor, fecha y valores anteriores/nuevos.</p>');
+  }
+  form.ticketInitial=formObject(form);
+  rememberForms(modal);
 }
 async function openDetail(id) {
   const request=++detailRequest,modal=showModal('Detalle del ticket',loadingMarkup('Cargando ticket'));
@@ -248,6 +306,7 @@ function renderDetail(d) {
     detailItem("Otros gastos", money(t.other_expenses)) + detailItem("Estado de pago", t.payment_status) +
     detailItem("Observaciones económicas", t.financial_notes || "Sin observaciones") + '</div></div>';
 
+  if(canIDC)html+='<div class="form-actions"><button class="secondary" data-act="edit-ticket" data-id="'+esc(t.id)+'">Editar / reprogramar / reasignar</button></div>';
   html += '<div class="detail-section"><h3 class="section-title">Checklist de cierre</h3><form id="checklist-form">';
   for (let i = 0; i < CHECKLIST.length; i++) {
     html += '<label class="check-row"><input type="checkbox" name="check-' + i + '"' + (checks[i] ? " checked" : "") + (canIDC ? "" : " disabled") + '>' + esc(CHECKLIST[i]) + '</label>';
@@ -273,13 +332,19 @@ function renderDetail(d) {
     '</div></div><div class="detail-section"><h3 class="section-title">Notas e incidencias</h3><div class="timeline">' +
     (d.notes.length ? d.notes.map((x) => '<div class="timeline-item"><strong>' + esc(x.author_name || "Usuario") + ' · ' + esc(x.note_type) + '</strong><p>' + esc(x.body) + '</p><p>' + esc(fmtDate(x.created_at)) + '</p></div>').join("") : '<p class="muted">Sin notas ni incidencias.</p>') +
     '</div></div><div class="detail-section"><h3 class="section-title">Historial de auditoría</h3><div class="timeline">' +
-    (d.events.length ? d.events.map((x) => '<div class="timeline-item"><strong>' + esc(ticketEventLabel(x.event_type)) + '</strong><p>' + esc(x.actor_name || "Sistema") + ' · ' + esc(fmtDate(x.created_at)) + '</p></div>').join("") : '<p class="muted">Sin movimientos registrados.</p>') +
+    (d.events.length ? d.events.map((x) => '<div class="timeline-item"><strong>' + esc(ticketEventLabel(x.event_type)) + '</strong><p>' + esc(x.actor_name || "Sistema") + ' · ' + esc(fmtDate(x.created_at)) + '</p>'+ticketChangeDetails(x)+'</div>').join("") : '<p class="muted">Sin movimientos registrados.</p>') +
     '</div></div>';
   const modal = showModal(t.folio, html);
   modal.dataset.ticketId = t.id;
 }
 function detailItem(label, value) {
   return '<div class="detail-item"><small>' + esc(label) + '</small><strong>' + esc(value == null ? "" : value) + '</strong></div>';
+}
+function ticketChangeDetails(event){
+  if(event.event_type!=='ticket_updated')return '';
+  const d=event.details||{},labels={scheduled_at:'Programación (CDMX)',logistics_owner:'Ingeniero de apoyo (ID)',idc_owner:'IDC (ID)',project:'Proyecto',priority:'Prioridad',service_state:'Estado del servicio',site_name:'Sitio',address:'Domicilio',scope:'Alcance',service_type:'Tipo de servicio',region:'Ciudad o región',contact_name:'Contacto',contact_phone:'Teléfono',access_folio:'Folio de entrada',activities:'Actividades',tools:'Herramientas',materials:'Materiales',prerequisites:'Condiciones previas',technical_notes:'Observaciones técnicas',access_instructions:'Instrucciones de acceso',financial_notes:'Observaciones económicas',agreed_amount:'Importe acordado',travel_expenses:'Viáticos',other_expenses:'Otros gastos',payment_status:'Estado de pago'};
+  const value=(key,v)=>key==='scheduled_at'?fmtDate(v):key==='priority'?(PRIORITY[v]||v):v??'Sin dato';
+  return '<p><strong>Motivo:</strong> '+esc(d.reason)+'</p>'+Object.keys(d.after||{}).map(key=>'<p>'+esc(labels[key]||key)+': '+esc(value(key,d.before?.[key]))+' → '+esc(value(key,d.after[key]))+'</p>').join('');
 }
 function evidenceUploadForm(){
   return '<form id="evidence-upload-form" class="evidence-upload-panel"><div class="evidence-upload-heading"><div><h3>Adjuntar evidencia</h3><p>Agrega una foto o un documento del servicio.</p></div><span class="pill green">Archivo privado</span></div><label>Nombre de la evidencia<input name="label" required maxlength="200" placeholder="Ej. Validación del equipo instalado"></label><label class="evidence-picker"><input class="evidence-file-input" type="file" name="file" aria-label="Seleccionar foto o PDF" aria-describedby="evidence-file-help" accept="image/jpeg,image/png,image/webp,application/pdf" required><span class="evidence-picker-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 16V4m-4 4 4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg></span><span><strong id="evidence-picker-title">Seleccionar foto o PDF</strong><small>Busca el archivo en tu dispositivo</small></span></label><p class="evidence-file-help" id="evidence-file-help">JPG, PNG, WebP o PDF · Hasta 5 MB · Almacenamiento privado</p><div class="evidence-file-card" id="evidence-selected-file" hidden><div><strong id="evidence-selected-name"></strong><span id="evidence-selected-info"></span></div><button type="button" class="quiet" data-act="clear-evidence-file">Quitar archivo</button></div><div id="upload-local-preview"></div><p class="error" id="upload-error" role="alert"></p><div class="evidence-upload-actions"><span id="upload-status" role="status" aria-live="polite"></span><button class="primary" type="submit" disabled>Subir evidencia</button></div></form>';
@@ -330,7 +395,7 @@ document.addEventListener("submit", async (e) => {
   const form = e.target;
   if (!form || !form.id) return;
   e.preventDefault();
-  const managed=['login-form','ticket-form','coverage-form','satisfaction-form','password-form','employee-form','company-form','checklist-form','note-form','result-form'].includes(form.id);
+  const managed=['login-form','ticket-form','ticket-edit-form','coverage-form','satisfaction-form','password-form','employee-form','company-form','checklist-form','note-form','result-form'].includes(form.id);
   const done=managed?busyButton(form.querySelector('button[type="submit"],button:not([type])')):()=>{};
   try{
   if (form.id === "login-form") {
@@ -365,12 +430,18 @@ document.addEventListener("submit", async (e) => {
     const body=formObject(form);if(form.id==='employee-form')body.coverage_states=body.kind==='idc'?new FormData(form).getAll('coverage_states'):[];
     try { await api(form.id==="company-form"?"/api/companies":"/api/employees",{method:"POST",body:JSON.stringify(body)}); await showCatalogs(); toast("Catálogo actualizado."); }
     catch(err) { const error=document.getElementById("catalog-error"); if(error)error.textContent=err.message; }
-  } else if (form.id === "ticket-form") {
+  } else if (["ticket-form","ticket-edit-form"].includes(form.id)) {
     const data = formObject(form);
-    ["agreed_amount","travel_expenses","other_expenses"].forEach((k) => { data[k] = Number(data[k] || 0); });
-    if (data.scheduled_at) data.scheduled_at = new Date(data.scheduled_at).toISOString();
-    else delete data.scheduled_at;
+    if(form.id==='ticket-edit-form')for(const key of Object.keys(data))if(key!=='reason'&&data[key]===form.ticketInitial[key])delete data[key];
+    ["agreed_amount","travel_expenses","other_expenses"].forEach((k) => { if(Object.hasOwn(data,k))data[k] = Number(data[k] || 0); });
     try {
+      if(Object.hasOwn(data,'scheduled_at'))data.scheduled_at=mexicoInstant(data.scheduled_at);
+      if(form.id==='ticket-edit-form'){
+        delete data.client;data.edit_version=form.dataset.editVersion;
+        const id=document.getElementById('modal-backdrop').dataset.ticketId;
+        const result=await api('/api/tickets/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify(data)});
+        document.getElementById('modal-backdrop')?.remove();toast(result.message);await refresh();await refreshNotifications({silent:true});await openDetail(id);return;
+      }
       const requestKey=form.dataset.requestKey||(form.dataset.requestKey=window.crypto.randomUUID());
       const result = await api("/api/tickets", { method:"POST", headers:{'Idempotency-Key':requestKey}, body:JSON.stringify(data) });
       document.getElementById("modal-backdrop").remove();
@@ -430,6 +501,9 @@ document.addEventListener("click", async (e) => {
   if(act==='notification-read'||act==='notification-ticket'||act==='notifications-read-all')return handleNotificationAction(button);
   if(act==='return-panel'){document.getElementById('modal-backdrop')?.remove();state.view='services';return boot();}
   if(act==='retry-detail')return openDetail(id);
+  if(act==='edit-ticket'){
+    try{const d=await api('/api/tickets/'+encodeURIComponent(id));await createTicketModal(d.ticket);}catch(err){toast(err.message,true);}return;
+  }
   if(act==='retry-tickets')return refresh(lastTicketOptions);
   if(act==='retry-analytics')return document.getElementById('analytics-form')?.requestSubmit();
   if(act==='ticket-page')return refresh({page:Number(button.dataset.page)});
@@ -441,8 +515,7 @@ document.addEventListener("click", async (e) => {
   if (act === "password") return showModal("Cambiar contraseña",'<form id="password-form"><label>Contraseña actual<input type="password" name="current_password" autocomplete="current-password" required></label><label>Contraseña nueva<input type="password" name="new_password" minlength="12" maxlength="72" autocomplete="new-password" required></label><label>Confirmar contraseña nueva<input type="password" name="confirm_password" minlength="12" maxlength="72" autocomplete="new-password" required></label><p class="tiny">Usa al menos 12 caracteres. Se cerrarán las sesiones anteriores.</p><p class="error" id="password-error" role="alert"></p><button class="primary">Guardar contraseña</button></form>');
   if (act === "toggle-employee") { try { await api("/api/employees/"+encodeURIComponent(id),{method:"PATCH",body:JSON.stringify({active:button.dataset.active!=="true"})}); await showCatalogs(); } catch(err) { toast(err.message,true); } return; }
   if (act === "close-modal") {
-    const modal = document.getElementById("modal-backdrop");
-    if (modal) modal.remove();
+    closeModal();
   } else if (act === "detail") {
     await openDetail(id);
   } else if (act === "release") {
