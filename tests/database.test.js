@@ -179,6 +179,36 @@ test('migration, catalogs, tracking and the two authorized logins',async t=>{
       const detail=await api('/api/tickets/'+ticket.id,'GET',null,director.token);assert.equal(detail.ticket.logistics_owner_name,support.name);assert.equal(detail.ticket.idc_owner_name,field.name);
       await assert.rejects(db.query("UPDATE tickets SET site_id='999999' WHERE id=$1",[ticket.id]));
     });
+    await t.test('ticket editing preserves identity, audits changes and rejects stale or invalid edits',async()=>{
+      const route='/api/tickets/'+ticket.id;
+      const load=async()=>(await api(route,'GET',null,admin.token)).ticket;
+      const initial=await load();assert.ok(initial.edit_version);
+      const replacement=await api('/api/employees','POST',{name:'IDC de reemplazo',kind:'idc',coverage_states:['Colima']},admin.token);
+      assert.equal(replacement.status,201,replacement.error);
+      const change={edit_version:initial.edit_version,reason:'Cambio de agenda y cobertura',project:'Proyecto actualizado',scheduled_at:'2026-12-15T18:30:00.000Z',idc_owner:String(replacement.employee.id)};
+      assert.equal((await api(route,'PATCH',change)).status,401);
+      assert.equal((await api(route,'PATCH',{...change,reason:''},admin.token)).status,400);
+      assert.equal((await api(route,'PATCH',{...change,site_id:'changed'},admin.token)).status,400);
+      assert.equal((await api(route,'PATCH',{...change,idc_owner:String(support.id)},admin.token)).status,400);
+      assert.equal((await api(route,'PATCH',{...change,scheduled_at:'2026-12-15T12:30'},admin.token)).status,400);
+      assert.equal((await api(route,'PATCH',change,admin.token)).status,200);
+      let current=await load();assert.equal(current.site_id,initial.site_id);assert.equal(current.client,initial.client);assert.equal(current.folio,initial.folio);
+      assert.equal(current.project,change.project);assert.equal(String(current.idc_owner),change.idc_owner);assert.equal(new Date(current.scheduled_at).toISOString(),change.scheduled_at);
+      assert.equal((await api(route,'PATCH',{...change,project:'Sobrescritura'},director.token)).status,409);
+      const detail=await api(route,'GET',null,director.token),audit=detail.events.find(x=>x.event_type==='ticket_updated');
+      assert.equal(audit.actor_id,admin.user.id);assert.equal(audit.details.reason,change.reason);assert.equal(audit.details.before.project,initial.project);assert.equal(audit.details.after.project,change.project);
+      await api('/api/employees/'+replacement.employee.id,'DELETE',{},director.token);
+      assert.equal((await api(route,'PATCH',{edit_version:current.edit_version,reason:'Retirar agenda',scheduled_at:null,idc_owner:String(current.idc_owner)},director.token)).status,200);
+      current=await load();assert.equal(current.scheduled_at,null);
+      assert.equal((await api(route,'PATCH',{edit_version:current.edit_version,reason:'Restaurar asignación original',idc_owner:String(field.id)},director.token)).status,200);
+      current=await load();
+      await api(route+'/release','POST',{},admin.token);
+      assert.equal((await api(route,'PATCH',{edit_version:current.edit_version,reason:'Versión anterior',project:'Viejo'},admin.token)).status,409);
+      await api(route+'/status','POST',{status:'cancelled',reason:'Fin de prueba'},admin.token);
+      assert.equal((await api(route,'PATCH',{edit_version:(await load()).edit_version,reason:'Cerrado',project:'Cerrado'},admin.token)).status,409);
+      // Restore this shared fixture for the existing execution tests only.
+      await db.query("UPDATE tickets SET status='assigned',logistics_status='in_coordination' WHERE id=$1",[ticket.id]);
+    });
     await t.test('private file evidence validates content, enforces auth and cleans storage on rollback',async()=>{
       const url='/api/tickets/'+ticket.id+'/evidence/upload';
       const body={label:'Reporte privado',filename:'reporte.pdf',mime_type:'application/pdf',data:Buffer.from('%PDF-1.4\n%%EOF').toString('base64')};
