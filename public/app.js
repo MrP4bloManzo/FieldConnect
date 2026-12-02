@@ -274,6 +274,8 @@ async function createTicketModal(ticket=null) {
     form.querySelector('[type="submit"]').textContent='Guardar cambios';
     form.querySelector('.form-actions').insertAdjacentHTML('beforebegin','<label>Motivo del cambio *<textarea name="reason" required maxlength="2000" placeholder="Explica la corrección, reprogramación o reasignación"></textarea></label><p class="tiny">Empresa, folio y SITE ID se conservan. Los cambios quedan en el historial con autor, fecha y valores anteriores/nuevos.</p>');
   }
+  const selectedIDC=catalogs.employees.find(x=>String(x.id)===form.elements.idc_owner.value);
+  modal.querySelector('#ticket-coverage').textContent=selectedIDC?'Estados de cobertura: '+coverageText(selectedIDC.coverage_states):'Selecciona un IDC para consultar sus estados de cobertura.';
   form.ticketInitial=formObject(form);
   rememberForms(modal);
 }
@@ -544,7 +546,7 @@ document.addEventListener("change", async (e) => {
     const custom=e.target.value==='custom';document.querySelectorAll('.custom-date').forEach(label=>{label.hidden=!custom;label.querySelector('input').required=custom;});return;
   }
   if(e.target.name==='kind'&&e.target.form?.id==='employee-form'){document.getElementById('employee-coverage').hidden=e.target.value!=='idc';return;}
-  if(e.target.name==='idc_owner'&&e.target.form?.id==='ticket-form'){
+  if(e.target.name==='idc_owner'&&['ticket-form','ticket-edit-form'].includes(e.target.form?.id)){
     const x=state.catalogs?.employees.find(x=>String(x.id)===e.target.value);document.getElementById('ticket-coverage').textContent=x?'Estados de cobertura: '+coverageText(x.coverage_states):'Selecciona un IDC para consultar sus estados de cobertura.';return;
   }
   if (e.target && e.target.id === "status-filter") {
