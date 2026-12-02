@@ -5,10 +5,60 @@ const fs=require('node:fs');
 const source=fs.readFileSync(require('node:path').join(__dirname,'../public/app.js'),'utf8').replace(/^boot\(\);$/m,'');
 function browser(fetch){
   const app={innerHTML:''},store=new Map([['fc_token','saved-session']]);
-  const document={getElementById:id=>id==='app'?app:null,addEventListener(){}};
+  const handlers=[];
+  const document={getElementById:id=>id==='app'?app:null,addEventListener(type,callback,capture){handlers.push({type,callback,capture});}};
   const ctx=vm.createContext({document,localStorage:{getItem:k=>store.get(k),removeItem:k=>store.delete(k)},fetch,window:{},AbortSignal,URLSearchParams,console});
-  vm.runInContext(source,ctx);return {ctx,app,store};
+  vm.runInContext(source,ctx);return {ctx,app,store,handlers};
 }
+
+test('edit submission sends only changed fields and keeps the form on a conflict',async()=>{
+  const {ctx,handlers}=browser(async()=>{});let removed=false,submitted;
+  const initial={client:'Empresa',project:'Original',scheduled_at:'2026-12-15T12:30',agreed_amount:'100.00'};
+  const form={id:'ticket-edit-form',dataset:{editVersion:'42'},ticketInitial:initial,querySelector:()=>null};
+  const modal={dataset:{ticketId:'7'},remove(){removed=true;}},error={textContent:''};
+  ctx.document.getElementById=id=>id==='modal-backdrop'?modal:id==='form-error'?error:null;
+  ctx.raw={...initial,project:'Corregido',reason:'Corrección de proyecto'};
+  ctx.capture=async(url,options)=>{submitted={url,options};const err=new Error('Otra persona modificó el ticket');err.status=409;throw err;};
+  vm.runInContext('formObject=()=>({...raw});api=capture;',ctx);
+  const handler=handlers.find(x=>x.type==='submit'&&x.callback.toString().includes('const managed')).callback;
+  await handler({target:form,preventDefault(){}});
+  assert.equal(submitted.url,'/api/tickets/7');assert.equal(submitted.options.method,'PATCH');
+  assert.deepEqual(JSON.parse(submitted.options.body),{project:'Corregido',reason:'Corrección de proyecto',edit_version:'42'});
+  assert.equal(removed,false);assert.match(error.textContent,/Otra persona/);
+  ctx.raw={...initial,scheduled_at:'',reason:'Quitar programación'};
+  await handler({target:form,preventDefault(){}});
+  assert.deepEqual(JSON.parse(submitted.options.body),{scheduled_at:null,reason:'Quitar programación',edit_version:'42'});
+});
+
+test('ticket times round trip in Mexico City regardless of the device timezone',()=>{
+  const previous=process.env.TZ;
+  try{
+    for(const zone of ['UTC','America/Tijuana','Asia/Tokyo']){
+      process.env.TZ=zone;const {ctx}=browser(async()=>{});
+      assert.equal(vm.runInContext("mexicoInstant('2026-12-15T12:30')",ctx),'2026-12-15T18:30:00.000Z');
+      assert.equal(vm.runInContext("mexicoInput('2026-12-15T18:30:00.000Z')",ctx),'2026-12-15T12:30');
+      assert.equal(vm.runInContext("mexicoInstant('2026-12-31T23:30')",ctx),'2027-01-01T05:30:00.000Z');
+      assert.match(vm.runInContext("fmtDate('2026-12-15T18:30:00.000Z')",ctx),/12:30.*CDMX/);
+      assert.equal(vm.runInContext("mexicoInstant('')",ctx),null);
+      assert.throws(()=>vm.runInContext("mexicoInstant('2026-02-30T12:30')",ctx));
+    }
+  }finally{if(previous===undefined)delete process.env.TZ;else process.env.TZ=previous;}
+});
+
+test('dirty forms require confirmation and retain input when discarding is declined',()=>{
+  const {ctx}=browser(async()=>{});let removed=false,confirmations=0;
+  const form={elements:[{name:'project',type:'text',value:'Original'}]};
+  const modal={querySelectorAll:()=>[form],querySelector:()=>null,remove(){removed=true;}};
+  ctx.document.getElementById=id=>id==='modal-backdrop'?modal:null;
+  ctx.modal=modal;ctx.form=form;
+  ctx.window.confirm=()=>{confirmations++;return false;};
+  vm.runInContext('rememberForms(modal)',ctx);
+  assert.equal(vm.runInContext('dirtyForms().length',ctx),0);
+  form.elements[0].value='Cambio pendiente';vm.runInContext('closeModal()',ctx);
+  assert.equal(removed,false);assert.equal(confirmations,1);assert.equal(form.elements[0].value,'Cambio pendiente');
+  form.elements[0].value='Original';assert.equal(vm.runInContext('dirtyForms().length',ctx),0);
+  form.elements[0].value='Cambio pendiente';ctx.window.confirm=()=>true;vm.runInContext('closeModal()',ctx);assert.equal(removed,true);
+});
 test('network and server failures preserve saved sessions and provide retry',async()=>{
   for(const fetch of [async()=>{throw new TypeError('offline');},async()=>({status:503,ok:false,json:async()=>({error:'Temporal'})})]){
     const {ctx,app,store}=browser(fetch);await vm.runInContext('boot()',ctx);
