@@ -41,21 +41,77 @@ const formBaselines=new WeakMap();
 function formSnapshot(form){return JSON.stringify(Array.from(form.elements).filter(x=>x.name).map(x=>[x.name,x.type==='file'?Array.from(x.files).map(f=>[f.name,f.size,f.lastModified]):['checkbox','radio'].includes(x.type)?x.checked:x.value]));}
 function rememberForms(modal){modal.querySelectorAll('form').forEach(f=>formBaselines.set(f,formSnapshot(f)));}
 function dirtyForms(except){const m=document.getElementById('modal-backdrop');return m?Array.from(m.querySelectorAll('form')).filter(f=>f!==except&&formBaselines.has(f)&&formBaselines.get(f)!==formSnapshot(f)):[];}
-function allowDiscard(except){return !dirtyForms(except).length||window.confirm('Hay cambios sin guardar. ¿Quieres descartarlos y continuar?');}
-function closeModal(){const m=document.getElementById('modal-backdrop');if(!m)return;if(m.querySelector('[aria-busy="true"]'))return toast('Espera a que termine el guardado.',true);if(allowDiscard()){m.remove();modalReturnFocus?.focus();}}
+let activeAppDialog=null,appDialogQueue=Promise.resolve(),dialogGeneration=0;
+function appDialog({kind='confirm',title='FieldConnect Group',message='',confirmText='Aceptar',cancelText='Cancelar',fieldLabel='Motivo',maxLength=2000,danger=false}={}){
+  const generation=dialogGeneration;
+  const pending=appDialogQueue.then(()=>{
+    if(generation!==dialogGeneration)return kind==='prompt'?null:false;
+    return new Promise(resolve=>{
+      const previousFocus=document.activeElement,dialog=document.createElement('dialog');
+      dialog.id='fc-dialog';dialog.className='fc-dialog';
+      dialog.setAttribute('role',kind==='prompt'?'dialog':'alertdialog');dialog.setAttribute('aria-modal','true');
+      dialog.setAttribute('aria-labelledby','fc-dialog-title');dialog.setAttribute('aria-describedby','fc-dialog-message');
+      dialog.innerHTML='<form id="fc-dialog-form" class="fc-dialog-content"><div class="fc-dialog-symbol'+(danger?' is-danger':'')+'" aria-hidden="true">'+(kind==='prompt'?'✎':kind==='alert'?'i':'!')+'</div><p class="eyebrow">FieldConnect Group</p><h2 id="fc-dialog-title">'+esc(title)+'</h2><p id="fc-dialog-message">'+esc(message)+'</p>'+(kind==='prompt'?'<label>'+esc(fieldLabel)+'<textarea name="dialog_value" required maxlength="'+Number(maxLength)+'" rows="4" placeholder="Escribe el motivo para continuar"></textarea></label>':'')+'<div class="fc-dialog-actions">'+(kind!=='alert'?'<button type="button" class="secondary" data-dialog-cancel>'+esc(cancelText)+'</button>':'')+'<button type="submit" class="primary'+(danger?' fc-dialog-danger':'')+'">'+esc(confirmText)+'</button></div></form>';
+      let settled=false;
+      const finish=value=>{
+        if(settled)return;settled=true;
+        dialog.close();dialog.remove();activeAppDialog=null;
+        if(previousFocus?.isConnected)previousFocus.focus();
+        resolve(value);
+      };
+      const cancel=()=>finish(kind==='prompt'?null:false);
+      activeAppDialog={element:dialog,cancel};
+      dialog.addEventListener('cancel',e=>{e.preventDefault();cancel();});
+      dialog.addEventListener('keydown',e=>{
+        if(e.key!=='Tab')return;
+        const fields=Array.from(dialog.querySelectorAll('button,textarea,input,select,a[href]')).filter(x=>!x.disabled&&x.getClientRects().length);
+        const first=fields[0],last=fields[fields.length-1];
+        if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}
+        else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}
+      });
+      dialog.addEventListener('click',e=>{if(e.target.closest('[data-dialog-cancel]'))cancel();});
+      dialog.addEventListener('submit',e=>{
+        e.preventDefault();e.stopPropagation();
+        if(kind==='prompt'){
+          const input=dialog.querySelector('textarea'),value=input.value.trim();
+          if(!value){input.setCustomValidity('Escribe el motivo para continuar.');input.reportValidity();return;}
+          finish(value);
+        }else finish(true);
+      });
+      dialog.addEventListener('input',()=>dialog.querySelector('textarea')?.setCustomValidity(''));
+      document.body.appendChild(dialog);dialog.showModal();
+      dialog.querySelector(kind==='prompt'?'textarea':kind==='alert'?'[type="submit"]':'[data-dialog-cancel]')?.focus();
+    });
+  });
+  appDialogQueue=pending.catch(()=>false);return pending;
+}
+async function allowDiscard(except){return !dirtyForms(except).length||await appDialog({title:'¿Descartar los cambios?',message:'Hay cambios sin guardar. Si continúas, se perderá lo que has escrito.',confirmText:'Descartar cambios',cancelText:'Seguir editando',danger:true});}
+async function closeModal(){const m=document.getElementById('modal-backdrop');if(!m)return;if(m.querySelector('[aria-busy="true"]'))return toast('Espera a que termine el guardado.',true);if(await allowDiscard()){if(!m.isConnected)return;m.remove();modalReturnFocus?.focus();}}
 let modalReturnFocus=null;
 if(window.addEventListener)window.addEventListener('beforeunload',e=>{if(dirtyForms().length){e.preventDefault();e.returnValue='';}});
 // Guard actions before any delegated handler can replace the current dialog.
+const replayedClicks=new WeakSet(),replayedSubmits=new WeakSet();
 document.addEventListener('click',e=>{
+  if(activeAppDialog){if(!activeAppDialog.element.contains(e.target)){e.preventDefault();e.stopImmediatePropagation();}return;}
   const button=e.target.closest('button');if(!button||!document.getElementById('modal-backdrop'))return;
+  if(replayedClicks.delete(button))return;
   const act=button.dataset.act;
   if(act==='close-modal')return;
   if((act||['logout','new-ticket','refresh'].includes(button.id))&&!['clear-evidence-file','preview-evidence','notifications-read-all','notification-read','notifications-more','notifications-refresh'].includes(act)){
-    if(document.getElementById('modal-backdrop').querySelector('[aria-busy="true"]')||!allowDiscard()){e.preventDefault();e.stopImmediatePropagation();}
+    if(document.getElementById('modal-backdrop').querySelector('[aria-busy="true"]')){e.preventDefault();e.stopImmediatePropagation();return;}
+    if(dirtyForms().length){
+      e.preventDefault();e.stopImmediatePropagation();
+      void allowDiscard().then(ok=>{if(ok&&button.isConnected){replayedClicks.add(button);button.click();}});
+    }
   }
 },true);
-document.addEventListener('submit',e=>{if(e.target.closest('#modal-backdrop')&&!allowDiscard(e.target)){e.preventDefault();e.stopImmediatePropagation();}},true);
+document.addEventListener('submit',e=>{
+  const form=e.target;if(!form.closest('#modal-backdrop')||replayedSubmits.delete(form)||!dirtyForms(form).length)return;
+  e.preventDefault();e.stopImmediatePropagation();const submitter=e.submitter;
+  void allowDiscard(form).then(ok=>{if(ok&&form.isConnected){replayedSubmits.add(form);form.requestSubmit(submitter?.isConnected?submitter:undefined);}});
+},true);
 document.addEventListener('keydown',e=>{
+  if(activeAppDialog)return;
   const m=document.getElementById('modal-backdrop');if(!m)return;
   if(e.key==='Escape'){e.preventDefault();closeModal();}
   if(e.key==='Tab'){
@@ -122,6 +178,7 @@ function loginView(error) {
  app.innerHTML=`<main class="login-page"><section class="login-story"><div class="login-brand"><img class="official-logo" src="./assets/fieldconnect-logo-clean.png" alt="FieldConnect Group"><span>FieldConnect<br><small>GROUP</small></span></div><div class="story-copy"><div class="eyebrow">Operaciones de ingeniería de campo</div><h1>Tu operación.<br><span>En conexión.</span></h1><p>Personas, servicios y resultados en un solo centro de control.</p><div class="story-flow"><span>Coordina</span><span>Supervisa</span><span>Resuelve</span></div></div><p class="story-footer">Conectando tecnología en todas partes.</p></section><section class="login-side"><form id="login-form" class="panel login-panel"><div class="eyebrow">Bienvenido a FieldConnect</div><h2>Centro de operaciones</h2><p class="login-description">Inicia sesión con tu cuenta de Administrador o Directivo.</p><label>Correo electrónico<input type="email" name="email" autocomplete="username" required placeholder="usuario@empresa.com"></label><label>Contraseña<input type="password" name="password" autocomplete="current-password" required></label><button class="primary" type="submit">Entrar a la plataforma <span aria-hidden="true">→</span></button><p id="login-error" class="error" role="alert">${esc(error||'')}</p><p class="login-note">Acceso autorizado · FieldConnect Group</p></form></section></main>`;
 }
 function logout(showMessage) {
+  dialogGeneration++;activeAppDialog?.cancel();
   stopNotifications();
   document.getElementById('modal-backdrop')?.remove();
   state.view="services";state.analyticsData=null;state.analyticsRequest++;
@@ -527,7 +584,7 @@ document.addEventListener("click", async (e) => {
   } else if (act === "resume") {
     await changeStatus(id, "in_progress");
   } else if (act === "hold") {
-    const reason = window.prompt("Describe el bloqueo que impide continuar:");
+    const reason = await appDialog({kind:'prompt',title:'Reportar bloqueo / espera',message:'Describe qué impide continuar con el servicio. El motivo quedará registrado en el ticket.',fieldLabel:'Motivo del bloqueo',confirmText:'Registrar bloqueo'});
     if (reason && reason.trim()) {
       const modal = document.getElementById("modal-backdrop");
       try {
@@ -621,7 +678,7 @@ document.addEventListener('click',async e=>{
   if(b.dataset.act==='person-edit')return personModal(b.dataset.source,b.dataset.id);
   if(b.dataset.act==='person-delete'){
     const x=personnelRows.find(x=>x.source===b.dataset.source&&String(x.id)===b.dataset.id);
-    if(!x||!window.confirm('¿Dar de baja a '+x.name+'? Se conserva su historial y podrás reactivarlo desde Editar.'))return;
+    if(!x||!await appDialog({title:'¿Dar de baja a esta persona?',message:'Vas a dar de baja a '+x.name+'. Se conservará su historial y podrás reactivar su registro desde Editar.',confirmText:'Dar de baja',cancelText:'Conservar persona',danger:true}))return;
     b.disabled=true;
     try{const r=await api('/api/'+x.source+'/'+encodeURIComponent(x.id),{method:'DELETE'});await showPersonnel();toast(r.message);}catch(err){toast(err.message,true);b.disabled=false;}
   }

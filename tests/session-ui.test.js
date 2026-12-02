@@ -45,20 +45,43 @@ test('ticket times round trip in Mexico City regardless of the device timezone',
   }finally{if(previous===undefined)delete process.env.TZ;else process.env.TZ=previous;}
 });
 
-test('dirty forms require confirmation and retain input when discarding is declined',()=>{
+test('dirty forms await the custom confirmation and retain input when discarding is declined',async()=>{
   const {ctx}=browser(async()=>{});let removed=false,confirmations=0;
   const form={elements:[{name:'project',type:'text',value:'Original'}]};
-  const modal={querySelectorAll:()=>[form],querySelector:()=>null,remove(){removed=true;}};
+  const modal={isConnected:true,querySelectorAll:()=>[form],querySelector:()=>null,remove(){removed=true;}};
   ctx.document.getElementById=id=>id==='modal-backdrop'?modal:null;
   ctx.modal=modal;ctx.form=form;
-  ctx.window.confirm=()=>{confirmations++;return false;};
+  ctx.confirmResult=async()=>{confirmations++;return false;};vm.runInContext('appDialog=confirmResult',ctx);
   vm.runInContext('rememberForms(modal)',ctx);
   assert.equal(vm.runInContext('dirtyForms().length',ctx),0);
-  form.elements[0].value='Cambio pendiente';vm.runInContext('closeModal()',ctx);
+  form.elements[0].value='Cambio pendiente';await vm.runInContext('closeModal()',ctx);
   assert.equal(removed,false);assert.equal(confirmations,1);assert.equal(form.elements[0].value,'Cambio pendiente');
   form.elements[0].value='Original';assert.equal(vm.runInContext('dirtyForms().length',ctx),0);
-  form.elements[0].value='Cambio pendiente';ctx.window.confirm=()=>true;vm.runInContext('closeModal()',ctx);assert.equal(removed,true);
+  form.elements[0].value='Cambio pendiente';ctx.confirmResult=async()=>true;vm.runInContext('appDialog=confirmResult',ctx);await vm.runInContext('closeModal()',ctx);assert.equal(removed,true);
 });
+test('navigation waits for confirmation and replays the action only when accepted',async()=>{
+  const {ctx,handlers}=browser(async()=>{});let resolve,clicked=0,prevented=0;
+  const button={dataset:{act:'detail'},isConnected:true,click(){clicked++;}};
+  ctx.document.getElementById=()=>({querySelector:()=>null});
+  ctx.pending=()=>new Promise(r=>{resolve=r;});
+  vm.runInContext('dirtyForms=()=>[{}];allowDiscard=pending;',ctx);
+  const guard=handlers.find(x=>x.type==='click'&&x.capture).callback;
+  const event=()=>({target:{closest:()=>button},preventDefault(){prevented++;},stopImmediatePropagation(){}});
+  guard(event());assert.equal(clicked,0);assert.equal(prevented,1);
+  resolve(false);await new Promise(setImmediate);assert.equal(clicked,0);
+  guard(event());assert.equal(clicked,0);resolve(true);await new Promise(setImmediate);assert.equal(clicked,1);
+});
+
+test('submitting one form waits before discarding changes in another form',async()=>{
+  const {ctx,handlers}=browser(async()=>{});let resolve,submissions=0,lastSubmitter;
+  const submitter={isConnected:true},form={isConnected:true,closest:()=>({}),requestSubmit(b){submissions++;lastSubmitter=b;}};
+  ctx.pending=()=>new Promise(r=>{resolve=r;});vm.runInContext('dirtyForms=()=>[{}];allowDiscard=pending;',ctx);
+  const guard=handlers.find(x=>x.type==='submit'&&x.capture).callback;
+  const event=()=>({target:form,submitter,preventDefault(){},stopImmediatePropagation(){}});
+  guard(event());assert.equal(submissions,0);resolve(false);await new Promise(setImmediate);assert.equal(submissions,0);
+  guard(event());resolve(true);await new Promise(setImmediate);assert.equal(submissions,1);assert.equal(lastSubmitter,submitter);
+});
+
 test('network and server failures preserve saved sessions and provide retry',async()=>{
   for(const fetch of [async()=>{throw new TypeError('offline');},async()=>({status:503,ok:false,json:async()=>({error:'Temporal'})})]){
     const {ctx,app,store}=browser(fetch);await vm.runInContext('boot()',ctx);

@@ -233,7 +233,18 @@ button.is-loading{display:inline-flex;align-items:center;justify-content:center;
 
 /* Centro de notificaciones y adaptación a pantallas pequeñas. */
 html,body{min-width:0}
-body:has(.modal-backdrop){overflow:hidden}
+body:has(.modal-backdrop),body:has(.fc-dialog[open]){overflow:hidden}
+.fc-dialog{width:min(480px,calc(100% - 32px));max-height:calc(100svh - 32px);margin:auto;padding:0;border:1px solid var(--fc-line);border-radius:20px;background:var(--fc-surface,#fff);color:var(--fc-navy);box-shadow:0 24px 80px #0a223d40;overflow:auto;overscroll-behavior:contain}
+.fc-dialog::backdrop{background:rgba(15,43,71,.6);backdrop-filter:blur(5px)}
+.fc-dialog-content{padding:clamp(24px,5vw,32px);margin:0}
+.fc-dialog-symbol{display:grid;place-items:center;width:48px;height:48px;margin-bottom:20px;border-radius:14px;background:#eaf2fa;color:#245b8c;font-size:24px;font-weight:800}
+.fc-dialog-symbol.is-danger{background:#fff1e7;color:#984218}
+.fc-dialog h2{margin:10px 0 12px;font-size:24px;line-height:1.25;letter-spacing:-.5px;overflow-wrap:anywhere}
+.fc-dialog #fc-dialog-message{margin:0 0 24px;color:#526377;font-size:14px;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere}
+.fc-dialog textarea{min-height:112px;resize:vertical}
+.fc-dialog-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:24px;flex-wrap:wrap}
+.fc-dialog-actions button{min-height:44px;flex:1 1 160px;white-space:normal}
+.fc-dialog-danger{background:#9b3434}.fc-dialog-danger:hover{background:#7d2828}
 .notification-button{display:inline-flex;align-items:center;justify-content:center;gap:7px}
 .notification-live-status{font-size:12px;color:var(--fc-muted);margin:0 0 16px}
 .notification-button svg{width:18px;height:18px;flex:none}

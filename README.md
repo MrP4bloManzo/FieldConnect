@@ -87,3 +87,9 @@ Las fechas de captura, detalle y avisos se interpretan y muestran en **America/M
 Los diálogos detectan cambios sin guardar y piden confirmación antes de cancelar, pulsar fuera, usar Escape o cambiar de acción. El navegador también advierte al recargar o abandonar con cambios pendientes. No se guardan borradores ni credenciales en localStorage. Los diálogos mantienen el foco de teclado y bloquean la interacción durante el guardado.
 
 Para publicar esta mejora, desplegar primero la API preparada con `npm run build:edge` y después la interfaz de `npm run build:web`. La autenticación, cookies y almacenamiento privado conservan su configuración.
+
+## Avisos y confirmaciones personalizados
+
+Las confirmaciones para descartar cambios y dar de baja personal, y la captura del motivo de bloqueo, usan diálogos con el diseño de FieldConnect. Se muestran sobre el formulario actual sin reemplazarlo, bloquean la interacción con el fondo y permiten cancelar con Escape. Los controles mantienen el foco dentro del diálogo y lo devuelven al cerrarlo. El motivo de bloqueo es obligatorio y no admite solo espacios. Las acciones esperan una respuesta antes de enviar solicitudes; cancelar conserva la captura y no ejecuta la acción.
+
+El aviso al recargar o cerrar la pestaña con cambios pendientes sigue siendo el del navegador: la plataforma web no permite sustituir ese aviso por HTML personalizado. Los mensajes breves de resultado y errores de campo conservan su diseño integrado.
