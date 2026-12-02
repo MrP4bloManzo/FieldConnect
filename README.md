@@ -101,3 +101,9 @@ El login enlaza a `aviso-de-privacidad.html`, `politica-de-cookies.html` y `term
 El titular indicó que no dispone de razón social o nombre legal del responsable, RFC, domicilio fiscal ni correo de privacidad/ARCO. Por ello, los documentos señalan expresamente que esa información está pendiente y el aviso de privacidad es provisional, no un aviso integral completo. No se publican contactos ficticios ni un formulario ARCO que no exista. Al contar con los datos se deben revisar identidad, contacto, conservación y condiciones definitivas.
 
 La política de cookies refleja la configuración real: cookie técnica de Supabase `__Host-fc_session`, hasta ocho horas, HttpOnly/Secure/SameSite=None/Partitioned; no se guardan sesiones en localStorage ni se integra publicidad o Google Analytics. Se declara la infraestructura de GitHub/Supabase y la carga de Google Fonts del login, sin afirmar que no intervienen terceros.
+
+## Movimiento de la interfaz
+
+La interfaz incluye entradas suaves en el login, tarjetas, indicadores, notificaciones y modales, respuesta de botones al cursor y presentación progresiva de las gráficas. Las animaciones decorativas son breves, no se repiten y no bloquean controles. Las listas escalonan únicamente sus primeros ocho registros, con una espera máxima de 80 ms. Los efectos de entrada usan opacidad y transformaciones para conservar el tamaño del contenido. El encabezado no se anima en cada actualización del panel.
+
+La preferencia `prefers-reduced-motion: reduce` desactiva animaciones y transiciones, incluidos spinners y fondos de modales; los textos de estado siguen indicando las cargas. Los documentos legales respetan la misma preferencia.

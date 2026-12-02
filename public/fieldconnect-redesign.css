@@ -248,6 +248,50 @@ body:has(.modal-backdrop),body:has(.fc-dialog[open]){overflow:hidden}
 .login-legal{display:flex;flex-wrap:wrap;justify-content:center;gap:0 14px;margin-top:16px;border-top:1px solid var(--fc-line);padding-top:8px}
 .login-legal a{display:inline-flex;align-items:center;min-height:44px;color:var(--fc-blue-600);font-size:12px;line-height:1.5;text-underline-offset:3px}
 .login-legal-help{text-align:center;color:var(--fc-muted);font-size:11px;line-height:1.5;margin:0 0 8px}
+
+/* Motion stays decorative: controls remain usable throughout each transition.
+   Only opacity and transforms animate; delays are capped and never repeat. */
+:root{--fc-motion-fast:140ms;--fc-motion-normal:240ms;--fc-motion-ease:cubic-bezier(.2,.75,.25,1)}
+@keyframes fc-soft-fade{from{opacity:0}to{opacity:1}}
+@keyframes fc-soft-rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes fc-dialog-open{from{opacity:0;transform:translateY(10px) scale(.985)}to{opacity:1;transform:none}}
+@keyframes fc-toast-open{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+@keyframes fc-bar-grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@keyframes fc-column-grow{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+@keyframes fc-badge-enter{from{opacity:0;transform:scale(.85)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:no-preference){
+ .login-brand,.story-copy,.login-panel{animation:fc-soft-rise 360ms var(--fc-motion-ease) backwards}
+ .story-copy{animation-delay:45ms}.login-panel{animation-delay:65ms}
+ #workspace-main>.heading-row,#workspace-main>.report-heading,.report-filters,.ticket-pagination,.feedback-panel,.empty{animation:fc-soft-fade 200ms ease-out backwards}
+ .ticket-card,.stat,.report-panel,.notification-item,.catalog-row{animation:fc-soft-rise var(--fc-motion-normal) var(--fc-motion-ease) backwards}
+ :is(.ticket-card,.stat,.report-panel,.notification-item,.catalog-row):nth-child(2){animation-delay:20ms}
+ :is(.ticket-card,.stat,.report-panel,.notification-item,.catalog-row):nth-child(3){animation-delay:40ms}
+ :is(.ticket-card,.stat,.report-panel,.notification-item,.catalog-row):nth-child(4){animation-delay:60ms}
+ :is(.ticket-card,.stat,.report-panel,.notification-item,.catalog-row):nth-child(n+5){animation-delay:80ms}
+ :is(.ticket-card,.notification-item,.catalog-row):nth-child(n+9){animation:none}
+ .modal-backdrop{animation:fc-soft-fade var(--fc-motion-fast) ease-out}
+ .modal,.fc-dialog[open]{animation:fc-dialog-open 200ms var(--fc-motion-ease)}
+ .fc-dialog[open]::backdrop{animation:fc-soft-fade var(--fc-motion-fast) ease-out}
+ .toast{animation:fc-toast-open 220ms var(--fc-motion-ease)}
+ .evidence-file-card,.evidence-image,.notification-badge{animation:fc-soft-fade 180ms ease-out}
+ .notification-badge{animation-name:fc-badge-enter}
+ .distribution-track>span{transform-origin:left center;animation:fc-bar-grow 440ms var(--fc-motion-ease)}
+ .trend-values>span{transform-origin:center bottom;animation:fc-column-grow 440ms var(--fc-motion-ease)}
+ button{transition:background-color var(--fc-motion-fast),color var(--fc-motion-fast),border-color var(--fc-motion-fast),box-shadow var(--fc-motion-fast),transform var(--fc-motion-fast) var(--fc-motion-ease)}
+ .ticket-card,.stat,.report-panel{transition:transform 180ms var(--fc-motion-ease),border-color 180ms,box-shadow 180ms}
+ .notification-item,.catalog-row{transition:background-color 160ms,border-color 160ms}
+ .login-legal a,.link{transition:color 160ms,text-decoration-color 160ms}
+}
+@media(prefers-reduced-motion:no-preference) and (hover:hover) and (pointer:fine){
+ button:hover:not(:disabled){transform:translateY(-1px)}
+ button:active:not(:disabled){transform:translateY(1px)}
+ .ticket-card:hover,.report-panel:hover{transform:translateY(-2px);box-shadow:var(--fc-shadow-2)}
+ .stat:hover{transform:translateY(-2px)}
+}
+@media(prefers-reduced-motion:reduce){
+ *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+}
+@media print{*,*::before,*::after{animation:none!important;transition:none!important}}
 .notification-button{display:inline-flex;align-items:center;justify-content:center;gap:7px}
 .notification-live-status{font-size:12px;color:var(--fc-muted);margin:0 0 16px}
 .notification-button svg{width:18px;height:18px;flex:none}
