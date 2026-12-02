@@ -75,3 +75,15 @@ Las tablas están en el esquema privado `fieldconnect`, con RLS habilitado. La A
 La raíz se sincroniza con `public/` al construir para que también funcione la publicación de Pages desde una rama. Para las cargas locales de evidencias configura `SUPABASE_URL` y `SUPABASE_SERVICE_ROLE_KEY` únicamente en el servidor; Supabase Edge usa sus variables privadas. No hay MFA ni recuperación de contraseña por correo en esta versión.
 
 La sesión del navegador se guarda en una cookie HttpOnly y no se almacena en localStorage. Salir revoca la sesión en el servidor; las conexiones WebSocket usan tickets de un solo uso. El acceso aplica límites por conexión y correo con esperas progresivas. La web incluye CSP y protección CSRF. Los formularios de tickets conservan una clave de idempotencia al reintentar para evitar registros duplicados. Las evidencias se suben sin mantener bloqueos de ticket ni conexiones PostgreSQL reservadas y se registran en un diario para recuperar fallos y limpiar huérfanos.
+
+## Edición de tickets y protección de captura
+
+Administrador y Directivo pueden usar **Editar / reprogramar / reasignar** en el detalle de tickets abiertos. Se pueden corregir datos operativos y económicos, quitar o cambiar la programación y reasignar ingeniero de apoyo o IDC. Empresa, folio global y SITE ID se conservan. La reasignación exige personal activo del perfil correcto; una asignación histórica a personal dado de baja puede conservarse. Se requiere un motivo y el historial muestra autor, fecha y valores anteriores/nuevos. Los tickets completados o cancelados no se editan.
+
+`PATCH /api/tickets/:id` acepta únicamente los campos editables, `reason` y `edit_version` obtenido del detalle. Una versión desactualizada devuelve 409 sin modificar el registro; los datos escritos siguen en el formulario. La comprobación usa la versión de fila PostgreSQL dentro de la transacción y detecta también cambios de estado o checklist. No requiere migración.
+
+Las fechas de captura, detalle y avisos se interpretan y muestran en **America/Mexico_City (CDMX)**, independientemente de la zona del dispositivo. La API recibe instantes con zona explícita; `scheduled_at: null` elimina la programación. No se reinterpretan los instantes históricos ya guardados. Los reportes conservan sus cortes por calendario de Ciudad de México.
+
+Los diálogos detectan cambios sin guardar y piden confirmación antes de cancelar, pulsar fuera, usar Escape o cambiar de acción. El navegador también advierte al recargar o abandonar con cambios pendientes. No se guardan borradores ni credenciales en localStorage. Los diálogos mantienen el foco de teclado y bloquean la interacción durante el guardado.
+
+Para publicar esta mejora, desplegar primero la API preparada con `npm run build:edge` y después la interfaz de `npm run build:web`. La autenticación, cookies y almacenamiento privado conservan su configuración.
