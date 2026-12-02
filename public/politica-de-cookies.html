@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="es"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="robots" content="noindex, nofollow"><meta name="theme-color" content="#163a5f">
+<meta name="description" content="Política de cookies de FieldConnect Group. Información de uso interno y datos del responsable pendientes de completar.">
+<title>Política de cookies | FieldConnect Group</title><link rel="stylesheet" href="./legal.css?v=legal-links-16">
+</head><body>
+<a class="legal-skip" href="#contenido">Ir al contenido</a>
+<header class="legal-header"><a class="legal-brand" href="./index.html"><img src="./assets/fieldconnect-logo-clean.png" width="112" height="72" alt="Logo de FieldConnect Group"><span>FieldConnect Group</span></a><a class="legal-return" href="./index.html">Volver al inicio</a></header>
+<div class="legal-shell"><nav class="legal-nav" aria-label="Documentos legales"><a href="./aviso-de-privacidad.html">Aviso de privacidad</a><a href="./politica-de-cookies.html" aria-current="page">Política de cookies</a><a href="./terminos-de-uso.html">Términos de uso</a></nav>
+<main class="legal-paper" id="contenido"><p class="legal-eyebrow">Información de la plataforma</p><h1>Política de cookies</h1><p class="legal-date">Última actualización: <time datetime="2026-12-02">2 de diciembre de 2026</time></p>
+
+<p>FieldConnect Group utiliza una cookie técnica para mantener la sesión de las personas autorizadas. Esta página explica su funcionamiento actual y los servicios que intervienen en la conexión.</p>
+<h2>1. Cookie de sesión</h2>
+<dl class="legal-facts"><dt>Nombre en producción</dt><dd><code>__Host-fc_session</code></dd><dt>Finalidad</dt><dd>Autenticar las solicitudes y mantener el acceso durante una sesión autorizada.</dd><dt>Duración máxima</dt><dd>8 horas desde su emisión, salvo que se cierre o revoque antes.</dd><dt>Servidor que la emite</dt><dd>La API de FieldConnect alojada en el dominio de Supabase, distinto del dominio de GitHub Pages que sirve la interfaz.</dd><dt>Atributos</dt><dd><code>HttpOnly</code>, <code>Secure</code>, <code>SameSite=None</code>, <code>Partitioned</code> y ruta <code>/</code>.</dd></dl>
+<p>HttpOnly impide que los scripts de la página lean la cookie. Secure limita su envío a conexiones HTTPS. SameSite=None permite su uso entre la interfaz y la API, y Partitioned separa su contexto de almacenamiento cuando el navegador lo admite. Es una cookie necesaria para el acceso, no una cookie de publicidad.</p>
+<p>En desarrollo local sin HTTPS puede utilizarse <code>fc_session</code>, con <code>SameSite=Lax</code>. Esta diferencia no cambia la configuración de producción.</p>
+<h2>2. Almacenamiento del navegador</h2>
+<p>La aplicación no guarda las credenciales de sesión en localStorage. Al abrirla, elimina la entrada antigua <code>fc_token</code> si existe. Tampoco guarda los borradores de formularios en localStorage; los cambios sin guardar permanecen en la página y se advierte antes de descartarlos.</p>
+<p>El navegador puede mantener archivos de interfaz en caché para acelerar la carga. Esa caché es distinta de la cookie de autenticación. Los reportes descargados son archivos del dispositivo y no cookies.</p>
+<h2>3. Publicidad, medición y servicios externos</h2>
+<p>La aplicación no integra Google Analytics ni rastreadores publicitarios. La sección «Analítica y reportes» calcula indicadores operativos de tickets y no mide hábitos de navegación publicitaria.</p>
+<p>La cookie de autenticación se emite desde Supabase y, por ello, interviene un dominio distinto al de la interfaz. No se afirma que no existan servicios de terceros: GitHub Pages y Supabase proporcionan la infraestructura, y el login solicita fuentes a Google Fonts. Estos proveedores reciben datos técnicos de conexión conforme al servicio solicitado.</p>
+<p>No se muestra un banner de preferencias publicitarias porque esta versión no incorpora cookies opcionales de publicidad o analítica web. Si se añaden nuevas tecnologías o finalidades, deberá revisarse esta información y la necesidad de controles de consentimiento antes de activarlas.</p>
+<h2>4. Cómo controlar la sesión</h2>
+<p>Usa «Salir» para revocar la sesión en el servidor y eliminar su cookie del navegador. También puedes borrar los datos del sitio desde la configuración del navegador. Eliminar la cookie por esa vía impide usarla en ese navegador, pero no sustituye la revocación de la sesión en el servidor.</p>
+<p>Bloquear las cookies necesarias o el almacenamiento entre sitios puede impedir el inicio o la continuidad de la sesión. No hay opciones de aceptar o rechazar publicidad dentro de esta versión porque la aplicación no utiliza esas cookies.</p>
+<h2>5. Información del responsable</h2>
+<p>Los datos de identidad y contacto de privacidad del responsable están pendientes de proporcionar. Consulta el <a href="./aviso-de-privacidad.html">aviso de privacidad provisional</a> para conocer la información disponible y sus límites.</p>
+
+</main><footer class="legal-footer"><p>FieldConnect Group · Uso interno autorizado</p><nav aria-label="Enlaces del pie"><a href="./aviso-de-privacidad.html">Aviso de privacidad</a><a href="./politica-de-cookies.html" aria-current="page">Política de cookies</a><a href="./terminos-de-uso.html">Términos de uso</a><a href="./index.html">Volver al inicio</a></nav></footer></div>
+</body></html>

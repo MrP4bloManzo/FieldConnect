@@ -93,3 +93,11 @@ Para publicar esta mejora, desplegar primero la API preparada con `npm run build
 Las confirmaciones para descartar cambios y dar de baja personal, y la captura del motivo de bloqueo, usan diálogos con el diseño de FieldConnect. Se muestran sobre el formulario actual sin reemplazarlo, bloquean la interacción con el fondo y permiten cancelar con Escape. Los controles mantienen el foco dentro del diálogo y lo devuelven al cerrarlo. El motivo de bloqueo es obligatorio y no admite solo espacios. Las acciones esperan una respuesta antes de enviar solicitudes; cancelar conserva la captura y no ejecuta la acción.
 
 El aviso al recargar o cerrar la pestaña con cambios pendientes sigue siendo el del navegador: la plataforma web no permite sustituir ese aviso por HTML personalizado. Los mensajes breves de resultado y errores de campo conservan su diseño integrado.
+
+## Información legal del login
+
+El login enlaza a `aviso-de-privacidad.html`, `politica-de-cookies.html` y `terminos-de-uso.html`. Se abren en otra pestaña para conservar lo escrito en el acceso, y se pueden consultar sin sesión ni JavaScript. Los documentos usan `legal.css`, no cargan analítica ni tipografías externas y se copian a la raíz y a `dist/` durante `build:web`.
+
+El titular indicó que no dispone de razón social o nombre legal del responsable, RFC, domicilio fiscal ni correo de privacidad/ARCO. Por ello, los documentos señalan expresamente que esa información está pendiente y el aviso de privacidad es provisional, no un aviso integral completo. No se publican contactos ficticios ni un formulario ARCO que no exista. Al contar con los datos se deben revisar identidad, contacto, conservación y condiciones definitivas.
+
+La política de cookies refleja la configuración real: cookie técnica de Supabase `__Host-fc_session`, hasta ocho horas, HttpOnly/Secure/SameSite=None/Partitioned; no se guardan sesiones en localStorage ni se integra publicidad o Google Analytics. Se declara la infraestructura de GitHub/Supabase y la carga de Google Fonts del login, sin afirmar que no intervienen terceros.
