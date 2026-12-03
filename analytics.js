@@ -39,7 +39,32 @@ async function loadAnalytics(query) {
   }finally{if(request===state.analyticsRequest){if(submit?.isConnected)submit.disabled=false;if(content?.isConnected)content.removeAttribute('aria-busy');}}
 }
 
-let pdfAssetsPromise=null,pdfSnapshot=null;
+let pdfAssetsPromise=null,pdfSnapshot=null,pdfRuntimePromise=null,pdfConfigurationPending=false;
+function loadPdfScript(src,ready){
+  if(ready())return Promise.resolve();
+  return new Promise((resolve,reject)=>{
+    const script=document.createElement('script');script.src=src;script.async=true;
+    let settled=false;
+    const timer=window.setTimeout(()=>finish(new Error('La carga del generador PDF tardó demasiado. Vuelve a pulsar Generar reporte PDF para reintentar.')),20000);
+    function finish(error){
+      if(settled)return;settled=true;
+      window.clearTimeout(timer);script.onload=null;script.onerror=null;
+      if(error){script.remove();reject(error);}else resolve();
+    }
+    script.onload=()=>finish(ready()?null:new Error('No se pudo preparar el generador PDF. Vuelve a intentarlo.'));
+    script.onerror=()=>finish(new Error('No se pudo cargar el generador PDF. Revisa tu conexión y vuelve a intentarlo.'));
+    document.head.appendChild(script);
+  });
+}
+function ensureReportRuntime(){
+  if(!pdfRuntimePromise)pdfRuntimePromise=(async()=>{
+    await loadPdfScript('./vendor/jspdf.umd.min.js',()=>typeof window.jspdf?.jsPDF==='function');
+    await loadPdfScript('./vendor/jspdf.plugin.autotable.min.js',()=>typeof window.jspdf?.jsPDF?.API?.autoTable==='function');
+    await loadPdfScript('./report-pdf.js?v=lazy-pdf-18',()=>typeof window.FieldConnectPDF?.buildReport==='function');
+    return window.FieldConnectPDF;
+  })().catch(error=>{pdfRuntimePromise=null;throw error;});
+  return pdfRuntimePromise;
+}
 async function reportAssets(){
   if(!pdfAssetsPromise)pdfAssetsPromise=Promise.all(['./assets/report-logo.png','./assets/fonts/NotoSans-Regular.ttf','./assets/fonts/NotoSans-Bold.ttf'].map(async url=>{
     const response=await fetch(url);if(!response.ok)throw new Error('No se pudieron cargar el logo o las fuentes del reporte.');
@@ -48,13 +73,24 @@ async function reportAssets(){
   return pdfAssetsPromise;
 }
 async function configureAnalyticsPdf(){
-  const form=document.getElementById('analytics-form');if(!form||!state.user)return;
+  const form=document.getElementById('analytics-form');if(!form||!state.user||pdfConfigurationPending)return;
   if(!form.reportValidity())return;
   const query=formObject(form);if(query.period!=='custom'){delete query.from;delete query.to;}if(!query.group)delete query.group;
+  const button=document.getElementById('analytics-pdf'),token=state.token,label=button.textContent;
+  pdfConfigurationPending=true;const done=busyButton(button);button.textContent='Preparando reporte…';
+  try{
   const data=await loadAnalytics(query);if(!data||state.view!=='analytics'||!state.user)return;
+  networkActivity(1);
+  try{await ensureReportRuntime();}finally{networkActivity(-1);}
+  if(token!==state.token||!state.user||state.view!=='analytics'||!form.isConnected||document.getElementById('modal-backdrop'))return;
   pdfSnapshot={data,token:state.token,generatedBy:state.user.name+' · '+(ROLE[state.user.role]||state.user.role)};
   showModal('Crear reporte profesional',`<form id="pdf-report-form" class="pdf-options"><p class="muted">${esc(analyticsDateLabel(data.period.from))} al ${esc(analyticsDateLabel(data.period.to))}. El PDF incluye todos los registros del periodo para las secciones seleccionadas.</p><div class="form-grid"><label>Título del reporte<input name="title" required maxlength="120" value="Reporte ejecutivo de operaciones"></label><label>Preparado para<input name="recipient" maxlength="160" placeholder="Dirección, cliente o área destinataria"></label><label class="span-2">Observaciones del reporte<textarea name="notes" maxlength="2000" placeholder="Contexto, conclusiones u observaciones para el destinatario"></textarea></label></div><fieldset><legend>Datos que incluirá el PDF</legend><div class="pdf-section-grid">${Object.entries(FieldConnectPDF.SECTIONS).map(([key,label])=>`<label class="check-row"><input type="checkbox" name="sections" value="${key}" checked>${esc(label)}</label>`).join('')}</div></fieldset><p class="tiny">Se incluirán el logo oficial, el periodo, la fecha de emisión, el autor y la numeración de páginas. Las observaciones se muestran como información proporcionada por quien genera el reporte.</p><p class="error" id="pdf-error" role="alert"></p><div class="form-actions"><button type="button" class="quiet" data-act="close-modal">Cancelar</button><button type="submit" class="primary">Descargar PDF</button></div></form>`);
+  }finally{
+    pdfConfigurationPending=false;done();
+    if(button.isConnected){button.textContent=label;button.disabled=!state.analyticsData;}
+  }
 }
+
 document.addEventListener('click',e=>{if(e.target.closest('button[data-act="analytics-pdf"]'))configureAnalyticsPdf().catch(err=>toast(err.message,true));});
 document.addEventListener('submit',async e=>{
   const form=e.target;if(form.id!=='pdf-report-form')return;e.preventDefault();

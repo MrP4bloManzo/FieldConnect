@@ -107,3 +107,9 @@ La política de cookies refleja la configuración real: cookie técnica de Supab
 La interfaz incluye entradas suaves en el login, tarjetas, indicadores, notificaciones y modales, respuesta de botones al cursor y presentación progresiva de las gráficas. Las animaciones decorativas son breves, no se repiten y no bloquean controles. Las listas escalonan únicamente sus primeros ocho registros, con una espera máxima de 80 ms. Los efectos de entrada usan opacidad y transformaciones para conservar el tamaño del contenido. El encabezado no se anima en cada actualización del panel.
 
 La preferencia `prefers-reduced-motion: reduce` desactiva animaciones y transiciones, incluidos spinners y fondos de modales; los textos de estado siguen indicando las cargas. Los documentos legales respetan la misma preferencia.
+
+## Carga diferida del generador PDF
+
+La entrada HTML ya no descarga jsPDF, AutoTable ni `report-pdf.js`. El login, la operación, la consulta de Analítica y la exportación CSV funcionan sin cargar esos scripts. Se solicitan únicamente al pulsar **Generar reporte PDF**, en orden de dependencia, con un indicador de preparación y una promesa compartida para evitar cargas duplicadas.
+
+Cada script dispone de un límite de espera de 20 segundos. Un fallo permite reintentar desde el mismo botón y conserva las dependencias que ya se cargaron. Si se cambia de pantalla o sesión durante la descarga, no se abre un configurador tardío. Logo y fuentes Noto Sans siguen descargándose únicamente al pulsar **Descargar PDF**; se conservan en memoria para reportes posteriores. Todas las bibliotecas y los recursos del PDF siguen sirviéndose desde la propia web.
