@@ -16,6 +16,8 @@ app.use(helmet({contentSecurityPolicy:{directives:{defaultSrc:["'none'"],scriptS
 app.use('/api',(req,res,next)=>{res.setHeader('Cache-Control','no-store');next();});
 app.use(express.json({ limit: "8mb" }));
 app.use(express.static(path.join(__dirname, "..", "public")));
+// The shared Pages 404 loads this script from a fixed path, even on nested URLs.
+app.get('/FieldConnect/not-found.js', (req,res) => res.sendFile(path.join(__dirname, '..', 'public', 'not-found.js')));
 
 require("./api")(app, { pool, auth, bcrypt, analytics:require("./analytics"), randomUUID:require("crypto").randomUUID, storage:require('./evidence-storage')({baseUrl:process.env.SUPABASE_URL,apiKey:process.env.SUPABASE_SERVICE_ROLE_KEY}) });
 

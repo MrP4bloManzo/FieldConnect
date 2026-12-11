@@ -2,6 +2,10 @@
 
 Plataforma de seguimiento de servicios de ingeniería de campo con el logo oficial de FieldConnect Group.
 
+Las cinco páginas declaran Open Graph y tarjetas de X con título, descripción y URL propios. Comparten `public/assets/social/fieldconnect-og-v1.png`, de 1200 × 630 px y menos de 600 KB, compuesta con el símbolo del logo oficial. Se regenera en Windows con `pwsh -File scripts/prepare-social-preview.ps1` y se incluye en ambas formas de publicación mediante `npm run build:web`. Los metadatos están en el HTML inicial para que los lectores de enlaces no necesiten ejecutar JavaScript ni iniciar sesión. La imagen no incluye datos operativos.
+
+El favicon utiliza el símbolo FC del logo oficial, con fondo blanco para conservar el contraste en pestañas claras y oscuras. Las cinco páginas incluyen `favicon.ico` (16, 32 y 48 px), versiones PNG y el ícono de iPhone de 180 px, en `public/assets/icons/`. Para regenerarlos en Windows, ejecuta `pwsh -File scripts/prepare-favicons.ps1` y después `npm run build:web`; la compilación copia los íconos a `dist/` y a la raíz para ambas formas de publicación en Pages. El recorte del símbolo corresponde al archivo original de 6250 × 6250 px y se debe revisar si se reemplaza ese logo.
+
 **Aplicación:** [FieldConnect Group](https://mrp4blomanzo.github.io/FieldConnect/). La interfaz se publica en GitHub Pages y la API se ejecuta en Supabase Edge Functions, con datos compartidos en PostgreSQL.
 
 ## Accesos y tickets
