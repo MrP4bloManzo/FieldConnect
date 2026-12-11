@@ -233,6 +233,11 @@ button.is-loading{display:inline-flex;align-items:center;justify-content:center;
 
 /* Centro de notificaciones y adaptación a pantallas pequeñas. */
 html,body{min-width:0}
+/* Long business names, folios and filenames must wrap inside the dialog. */
+.modal{overflow-wrap:anywhere}
+.modal .timeline,.modal .timeline-item,.catalog-row>div{min-width:0}
+.catalog-row{overflow-wrap:anywhere}
+.audit-table-wrap{min-width:0;max-width:100%}
 body:has(.modal-backdrop),body:has(.fc-dialog[open]){overflow:hidden}
 .fc-dialog{width:min(480px,calc(100% - 32px));max-height:calc(100svh - 32px);margin:auto;padding:0;border:1px solid var(--fc-line);border-radius:20px;background:var(--fc-surface,#fff);color:var(--fc-navy);box-shadow:0 24px 80px #0a223d40;overflow:auto;overscroll-behavior:contain}
 .fc-dialog::backdrop{background:rgba(15,43,71,.6);backdrop-filter:blur(5px)}
@@ -325,4 +330,17 @@ input,select,textarea{max-width:100%}
  .form-grid,.detail-grid{grid-template-columns:minmax(0,1fr)}.span-2{grid-column:auto}.form-actions{flex-wrap:wrap}.form-actions button{flex:1 1 130px;min-height:44px}
  .notification-item{padding:14px}.notification-item-heading{flex-wrap:wrap;gap:8px}.notification-actions{width:100%}.notification-actions button{flex:1 1 145px;min-height:44px}.notification-toolbar{gap:8px}.notification-toolbar p{max-width:none}
  .state-checkboxes{grid-template-columns:repeat(2,minmax(0,1fr))}.pagination-actions{flex-wrap:wrap}.pagination-actions button{min-height:44px}
+}
+
+/* Touch controls at phone and tablet widths, without clipping the page. */
+@media(max-width:900px){
+ button,.topbar .quiet,.workspace-tabs button,.ticket-actions button,.row-actions button,.pagination-actions button{min-height:44px}
+ .modal-head button{min-width:44px}
+ :is(input,select,textarea):not([type=checkbox]):not([type=radio]):not([type=file]){font-size:16px;min-height:44px}
+ .check-row,.state-checkboxes label{min-height:44px}
+ .form-actions button{white-space:normal;overflow-wrap:anywhere}
+}
+@media(max-width:640px){
+ /* A horizontal flex basis becomes a 130 px button height in a column. */
+ .form-actions button{flex:1 1 auto}
 }
