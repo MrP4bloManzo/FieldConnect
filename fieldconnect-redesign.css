@@ -238,6 +238,8 @@ html,body{min-width:0}
 .modal .timeline,.modal .timeline-item,.catalog-row>div{min-width:0}
 .catalog-row{overflow-wrap:anywhere}
 .audit-table-wrap{min-width:0;max-width:100%}
+.audit-table{min-width:480px;table-layout:fixed}
+.audit-table th:first-child{width:100px}
 body:has(.modal-backdrop),body:has(.fc-dialog[open]){overflow:hidden}
 .fc-dialog{width:min(480px,calc(100% - 32px));max-height:calc(100svh - 32px);margin:auto;padding:0;border:1px solid var(--fc-line);border-radius:20px;background:var(--fc-surface,#fff);color:var(--fc-navy);box-shadow:0 24px 80px #0a223d40;overflow:auto;overscroll-behavior:contain}
 .fc-dialog::backdrop{background:rgba(15,43,71,.6);backdrop-filter:blur(5px)}
